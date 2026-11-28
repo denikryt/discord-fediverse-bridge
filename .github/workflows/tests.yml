@@ -35,5 +35,15 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: fedify-gateway/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Gateway contract tests validate events against the real Python schema.
+      # Each job has its own filesystem and must create the root .venv itself.
+      - name: Install locked bridge dependencies for contract tests
+        working-directory: .
+        run: |
+          python -m pip install uv==0.13.9
+          uv sync --frozen
       - run: npm ci
       - run: npm test
