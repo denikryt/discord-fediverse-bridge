@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import text
 
+from support.schema_snapshots import SCHEMA_DIRECTORY
 from src.db import Database
 from src.db.migrations import (
     DATABASE_VERSION,
@@ -17,20 +18,18 @@ from src.db.migrations import (
 )
 
 
-_FIXTURES = Path(__file__).parent / "fixtures" / "database"
 
 
 def _schema_file(tmp_path: Path, name: str) -> Path:
     """Construct a source SQLite file using pinned, not current, schema SQL."""
     path = tmp_path / f"{name}.db"
     with sqlite3.connect(path) as connection:
-        connection.executescript((_FIXTURES / f"{name}_schema.sql").read_text())
+        connection.executescript((SCHEMA_DIRECTORY / "v0.sql").read_text())
     return path
 
 
 @pytest.mark.parametrize("name,profile", [
     ("released_v0", "released_v0"),
-    ("known_main_v0", "known_main_v0"),
 ])
 def test_supported_v0_preflight_is_read_only_and_upgrades_once(
     tmp_path: Path, name: str, profile: str
@@ -73,7 +72,7 @@ def test_invalid_or_future_header_is_rejected_without_ddl(
     tmp_path: Path, bad_version: int
 ) -> None:
     """Reject unsupported header versions without schema creation or repair."""
-    path = _schema_file(tmp_path, "known_main_v0")
+    path = _schema_file(tmp_path, "released_v0")
     with sqlite3.connect(path) as connection:
         connection.execute(f"PRAGMA user_version={bad_version}")
     before = path.read_bytes()
@@ -89,7 +88,7 @@ def test_invalid_or_future_header_is_rejected_without_ddl(
 @pytest.mark.parametrize("tamper", ["new_table", "missing_table", "new_column"])
 def test_unknown_or_partial_source_rejected_before_writes(tmp_path: Path, tamper: str) -> None:
     """Structural tampering is not silently treated as a known v0 upgrade."""
-    path = _schema_file(tmp_path, "known_main_v0")
+    path = _schema_file(tmp_path, "released_v0")
     with sqlite3.connect(path) as connection:
         if tamper == "new_table":
             connection.execute("CREATE TABLE shadow_table (id INTEGER)")

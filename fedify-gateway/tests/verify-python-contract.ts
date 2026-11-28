@@ -146,7 +146,8 @@ async function verifyHttpDelivery(
 
   assert.equal(receivedAuth, `Bearer ${TEST_SHARED_SECRET}`);
   assert.equal(receivedDeliveryId, event.delivery_id);
-  assert.deepEqual(JSON.parse(receivedBody), event);
+  // JSON transport omits optional fields whose JavaScript value is undefined.
+  assert.deepEqual(JSON.parse(receivedBody), JSON.parse(JSON.stringify(event)));
 }
 
 function validateWithPythonSchema(

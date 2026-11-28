@@ -1,9 +1,8 @@
 """Explicit release-v0 table/data copy before the final v1 invariant additions.
 
-The tagged release and known-main schema differ by three rebuilt tables and
-thirteen new tables. This historical transfer keeps source IDs and bytes in
+The tagged release requires three rebuilt tables and additional v1 tables. This historical transfer keeps source IDs and bytes in
 SQLite, without loading user data or media into an unbounded Python buffer.
-The later CP05 step adds v1 domain columns, keys, indexes and admission.
+The versioned runner validates the resulting v1 schema before stamping it.
 """
 
 from __future__ import annotations
@@ -55,8 +54,7 @@ def transfer_released_v0_tables(conn: Connection) -> None:
         for table in _REBUILT_COLUMNS:
             conn.exec_driver_sql(f"ALTER TABLE {table} RENAME TO _release_v0_{table}")
         conn.exec_driver_sql("PRAGMA legacy_alter_table=OFF")
-        # New main ORM is valid historical transition target; CP05 upgrades it
-        # further to the frozen v1 schema before the runner may stamp v1.
+        # Build the frozen v1 transition target before copying release rows.
         create_missing_v1_objects(conn, include_indexes=False)
         conn.execute(text("""
             INSERT INTO users (id,discord_user_id,activitypub_username,actor_url,
@@ -111,7 +109,7 @@ _V1_REBUILDS = (
     "local_community_threads",
     "local_community_messages",
     # The direct Group delivery path needs a durable unresolved outcome; a
-    # known-main CHECK constraint must be rebuilt to admit that state.
+    # The historical delivery CHECK must admit the retained state.
     "user_actor_outbound_deliveries",
 )
 
@@ -267,18 +265,17 @@ def upgrade_v0_to_v1(
     It refuses both mixed identity evidence and old canonical collisions;
     no remote actor/person is fabricated from the latest incoming envelope.
     """
-    from ..main_v0_admission import inspect_known_main_identities
+    from ..legacy_identity_admission import inspect_legacy_identities
     from ..migrations import _migrate_stage4_typed_activitypub_identity
 
-    if source_profile not in ("released_v0", "known_main_v0"):
+    if source_profile != "released_v0":
         raise RuntimeError("unsupported historical SQLite source profile")
     if conn.exec_driver_sql("PRAGMA foreign_keys").scalar_one() != 0:
         raise RuntimeError("historical source rebuild requires foreign_keys=OFF before BEGIN")
     preflight_v1_collisions(conn)
     # Identity evidence is examined before the first structural change.
-    evidence = inspect_known_main_identities(conn, config)
-    if source_profile == "released_v0":
-        transfer_released_v0_tables(conn)
+    evidence = inspect_legacy_identities(conn, config)
+    transfer_released_v0_tables(conn)
     if evidence.state == "legacy":
         _migrate_stage4_typed_activitypub_identity(conn, config)
 
@@ -292,8 +289,7 @@ def upgrade_v0_to_v1(
     finally:
         conn.exec_driver_sql("PRAGMA legacy_alter_table=OFF")
 
-    # `released_v0` copied new target tables during main compatibility transfer;
-    # the known-main source needs the one concrete FK-owned claim table here.
+    # Install all remaining frozen v1 objects before final schema admission.
     create_missing_v1_objects(conn)
     # Preserve source writer's profile-media checks, independently of whether
     # its profile-media table existed at v0 release time.

@@ -72,7 +72,7 @@ _AP_TEXT_POST_DOC = {
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite DB for backfill behavior scenarios."""
     db = Database(f"sqlite:///{tmp_path / 'backfill.db'}")
-    db.create_all()
+    db.migrate()
     return db
 
 
@@ -143,45 +143,16 @@ def _event_headers(delivery_id: str) -> dict[str, str]:
     }
 
 
-def test_inbound_comment_creates_post_thread_when_post_not_yet_mapped(
+def test_inbound_comment_waits_for_verified_root_before_discord_delivery(
     tmp_path: Path,
 ) -> None:
-    """comment.created should backfill the missing post thread then deliver the comment.
-
-    System state: one accepted subscription, no CommunityThreadGroup for the post.
-    Action: comment.created arrives; HTTP fetch of post_ap_id succeeds.
-    Expected: CommunityThreadGroup created, one delivery row, comment delivered into
-    the thread, CommunityMessageGroup and its delivery row written.
-    """
+    """A fetched Page alone cannot authorize a new Group root Discord thread."""
     database = _database(tmp_path)
     _accepted_subscription(database, channel_id=100)
-
-    forum_channel = SimpleNamespace(
-        id=100,
-        create_thread=AsyncMock(
-            return_value=SimpleNamespace(
-                thread=SimpleNamespace(id=200),
-                message=SimpleNamespace(id=300),
-            )
-        ),
-    )
-    thread = SimpleNamespace(
-        id=200,
-        send=AsyncMock(return_value=SimpleNamespace(id=900)),
-    )
-
-    async def _fetch_forum_channel(channel_id: int) -> object:
-        assert channel_id == 100
-        return forum_channel
-
-    async def _get_thread_by_id(thread_id: int) -> object:
-        assert thread_id == 200
-        return thread
-
     bot = SimpleNamespace(
         wait_until_bridge_ready=AsyncMock(),
-        fetch_forum_channel=AsyncMock(side_effect=_fetch_forum_channel),
-        get_thread_by_id=AsyncMock(side_effect=_get_thread_by_id),
+        fetch_forum_channel=AsyncMock(),
+        get_thread_by_id=AsyncMock(),
     )
     runtime = SimpleNamespace(
         settings=SimpleNamespace(fedify_shared_secret="secret"),
@@ -198,7 +169,7 @@ def test_inbound_comment_creates_post_thread_when_post_not_yet_mapped(
     with patch(
         "src.bridge_lemmy_to_discord._fetch_ap_object",
         new=AsyncMock(return_value=_AP_POST_DOC),
-    ):
+    ) as fetch_post:
         response = client.post(
             "/internal/activitypub/events",
             headers=_event_headers(event.delivery_id),
@@ -206,48 +177,17 @@ def test_inbound_comment_creates_post_thread_when_post_not_yet_mapped(
         )
 
     assert response.status_code == 200
-    assert response.json()["status"] == "processed"
-
-    # Thread group must be created for the post that was fetched.
-    thread_group = database.discord_fanout_groups.get_thread_group_by_ap_object(
-        _POST_AP_ID
-    )
-    assert thread_group is not None, (
-        "CommunityThreadGroup should have been created by backfill"
-    )
-    assert thread_group.ap_object_id == _POST_AP_ID
-
-    thread_deliveries = database.discord_fanout_groups.get_thread_deliveries(
-        thread_group.id
-    )
-    assert len(thread_deliveries) == 1
-    assert thread_deliveries[0].discord_thread_id == 200
-    assert thread_deliveries[0].discord_channel_id == 100
-
-    # Comment must be mapped in CommunityMessageGroup.
-    message_group = database.discord_fanout_groups.get_message_group_by_ap_object(
-        _COMMENT_AP_ID
-    )
-    assert message_group is not None, "CommunityMessageGroup should have been written"
-    msg_deliveries = database.discord_fanout_groups.get_message_deliveries(
-        message_group.id
-    )
-    assert len(msg_deliveries) == 1
-    assert msg_deliveries[0].discord_thread_id == 200
-    assert msg_deliveries[0].discord_message_id == 900
+    assert response.json()["status"] == "deferred"
+    assert database.discord_fanout_groups.get_thread_group_by_ap_object(_POST_AP_ID) is None
+    assert database.discord_fanout_groups.get_message_group_by_ap_object(_COMMENT_AP_ID) is None
+    bot.fetch_forum_channel.assert_not_awaited()
+    fetch_post.assert_not_awaited()
 
 
-def test_inbound_comment_only_backfills_channels_without_existing_delivery(
+def test_inbound_comment_uses_only_confirmed_root_channels(
     tmp_path: Path,
 ) -> None:
-    """Backfill must only create threads in channels that have no delivery row yet.
-
-    System state: two accepted subscriptions (ch 100, ch 101); thread group exists
-    for the post with a delivery only for channel 100.
-    Action: comment.created arrives; HTTP fetch succeeds.
-    Expected: new thread delivery created for channel 101 only; channel 100 delivery
-    unchanged; comment delivered into both threads.
-    """
+    """A reply reaches only the root's already confirmed Discord surfaces."""
     database = _database(tmp_path)
     _accepted_subscription(database, channel_id=100)
     _accepted_subscription(database, channel_id=101)
@@ -339,15 +279,15 @@ def test_inbound_comment_only_backfills_channels_without_existing_delivery(
         thread_group.id
     )
     thread_ids = {d.discord_thread_id for d in thread_deliveries}
-    # Channel 100 already had thread 200; channel 101 should now have thread 201.
-    assert thread_ids == {200, 201}
+    # The reply cannot authorize an additional root placement in channel 101.
+    assert thread_ids == {200}
 
     # Channel 100's original delivery row must be unchanged.
     ch100_delivery = next(d for d in thread_deliveries if d.discord_channel_id == 100)
     assert ch100_delivery.discord_thread_id == 200
     assert ch100_delivery.discord_starter_message_id == 300
 
-    # Comment delivered into both threads.
+    # The comment is delivered into the confirmed root thread only.
     message_group = database.discord_fanout_groups.get_message_group_by_ap_object(
         _COMMENT_AP_ID
     )
@@ -355,7 +295,8 @@ def test_inbound_comment_only_backfills_channels_without_existing_delivery(
     msg_deliveries = database.discord_fanout_groups.get_message_deliveries(
         message_group.id
     )
-    assert {d.discord_thread_id for d in msg_deliveries} == {200, 201}
+    assert {d.discord_thread_id for d in msg_deliveries} == {200}
+    bot.fetch_forum_channel.assert_not_awaited()
 
 
 def test_inbound_comment_deferred_when_post_fetch_fails(

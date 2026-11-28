@@ -20,7 +20,7 @@ OWNER = "https://person.example/users/alice"
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite v1 test world with a subscribed remote Group."""
     db = Database(f"sqlite:///{tmp_path / 'bridge.sqlite3'}")
-    db.create_all()
+    db.migrate()
     db.remote_subscriptions.create_subscription(
         discord_channel_id=100,
         lemmy_community_actor_id=GROUP_A,

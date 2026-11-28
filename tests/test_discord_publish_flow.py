@@ -3,6 +3,9 @@
 from __future__ import annotations
 from support.runtime import build_test_policy_service
 
+from datetime import datetime, timezone
+from support.gateway import render_community_create
+from support.db import add_accepted_subscription
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -38,6 +41,7 @@ async def test_thread_starter_from_registered_user_publishes_and_persists_mappin
         f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/activities/create/posts/1"
     )
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     fedify_gateway.publish_content.return_value = build_publish_result(
         kind="post", activity_id=post_activity_url, object_id=post_object_url
     )
@@ -49,6 +53,8 @@ async def test_thread_starter_from_registered_user_publishes_and_persists_mappin
         thread=thread,
         starter_message=starter_message,
     )
+    post_activity_url = result.activity_id
+    post_object_url = result.object_id
 
     mapping = database.message_mappings.get_message_mapping_by_discord_message_id(
         starter_message.id
@@ -59,9 +65,10 @@ async def test_thread_starter_from_registered_user_publishes_and_persists_mappin
         )
     )
 
-    assert result.status == "published"
-    assert result.reason == "published"
-    fedify_gateway.publish_content.assert_awaited_once()
+    assert result.status == "queued"
+    assert result.locally_accepted
+    assert result.reason == "locally_accepted"
+    fedify_gateway.render_community_create.assert_awaited_once()
     assert mapping is not None
     assert mapping.activity_id == post_activity_url
     assert stored_object is not None
@@ -77,6 +84,7 @@ async def test_thread_starter_from_unregistered_user_is_ignored_and_replied_to(
     database = build_database(tmp_path, "bridge-stage6.db")
     add_accepted_subscription(database)
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     service = _service(database, fedify_gateway)
     thread = build_thread()
     starter_message = build_starter_message()
@@ -123,6 +131,7 @@ async def test_thread_message_from_registered_user_publishes_as_comment(
         role="source",
     )
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     fedify_gateway.publish_content.return_value = build_publish_result(
         kind="comment", activity_id=comment_activity_url, object_id=comment_object_url
     )
@@ -130,6 +139,8 @@ async def test_thread_message_from_registered_user_publishes_as_comment(
     message = build_thread_message(thread_id=thread.id, channel_id=thread.parent_id)
 
     result = await service.publish_thread_message(message=message)
+    comment_activity_url = result.activity_id
+    comment_object_url = result.object_id
 
     mapping = database.message_mappings.get_message_mapping_by_discord_message_id(
         message.id
@@ -140,9 +151,10 @@ async def test_thread_message_from_registered_user_publishes_as_comment(
         )
     )
 
-    assert result.status == "published"
-    assert result.reason == "published"
-    fedify_gateway.publish_content.assert_awaited_once()
+    assert result.status == "queued"
+    assert result.locally_accepted
+    assert result.reason == "locally_accepted"
+    fedify_gateway.render_community_create.assert_awaited_once()
     assert mapping is not None
     assert mapping.object_id == comment_object_url
     assert stored_object is not None
@@ -195,6 +207,7 @@ async def test_thread_reply_uses_parent_comment_object_id_when_available(
         role="source",
     )
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     fedify_gateway.publish_content.return_value = build_publish_result(
         kind="comment",
         activity_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/activities/create/comments/2",
@@ -208,12 +221,12 @@ async def test_thread_reply_uses_parent_comment_object_id_when_available(
         reference_message_id=401,
     )
 
-    await service.publish_thread_message(message=message)
+    result = await service.publish_thread_message(message=message)
 
-    request = fedify_gateway.publish_content.await_args.args[0]
+    request = fedify_gateway.render_community_create.await_args.args[0]
     stored_object = (
         database.activitypub_objects.get_published_activity_object_by_object_id(
-            f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/comments/2"
+            result.object_id
         )
     )
     assert request.in_reply_to_object_id == parent_comment_object_url
@@ -237,6 +250,7 @@ async def test_thread_message_in_pending_subscription_is_ignored(
     add_registered_user(database)
     thread = build_thread()
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     service = _service(database, fedify_gateway)
     message = build_thread_message(thread_id=thread.id, channel_id=thread.parent_id)
 
@@ -257,6 +271,7 @@ async def test_message_without_thread_group_returns_no_post_context(
     add_registered_user(database)
     thread = build_thread()
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     service = _service(database, fedify_gateway)
     message = build_thread_message(
         thread_id=thread.id, channel_id=thread.parent_id, message_id=301
@@ -278,7 +293,8 @@ async def test_gateway_publish_failure_does_not_store_false_success_mapping(
     add_accepted_subscription(database)
     add_registered_user(database)
     fedify_gateway = AsyncMock()
-    fedify_gateway.publish_content.side_effect = RuntimeError("boom")
+    fedify_gateway.render_community_create.side_effect = render_community_create
+    fedify_gateway.render_community_create.side_effect = RuntimeError("boom")
     service = _service(database, fedify_gateway)
     thread = build_thread()
     starter_message = build_starter_message()

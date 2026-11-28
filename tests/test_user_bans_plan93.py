@@ -597,38 +597,24 @@ def test_legacy_schema_migrates_through_public_database_startup_and_is_idempoten
 ) -> None:
     """Normal startup upgrades legacy rows without loss or duplication."""
     path = tmp_path / "plan93-legacy.db"
+    from support.schema_snapshots import create_schema_database
+    create_schema_database(path, 0)
     engine = create_engine(f"sqlite:///{path}")
     with engine.begin() as connection:
         connection.execute(
             text("""
-            CREATE TABLE community_actor_bans (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                local_community_id INTEGER NOT NULL,
-                actor_handle VARCHAR(255) NOT NULL,
-                actor_url VARCHAR(512),
-                status VARCHAR(32) NOT NULL,
-                created_by_discord_user_id VARCHAR(64),
-                reason VARCHAR(1024),
-                created_at DATETIME NOT NULL,
-                updated_at DATETIME NOT NULL,
-                UNIQUE (local_community_id, actor_handle, status)
-            )
-        """)
-        )
-        connection.execute(
-            text("""
             INSERT INTO community_actor_bans (
-                local_community_id, actor_handle, actor_url, status,
+                scope, scope_key, local_community_id, actor_handle, actor_url, status,
                 created_by_discord_user_id, reason, created_at, updated_at
             ) VALUES (
-                7, 'bob@remote.example', NULL, 'inactive', '999', 'old reason',
+                'community', '7', 7, 'bob@remote.example', NULL, 'inactive', '999', 'old reason',
                 '2026-01-01 00:00:00', '2026-02-01 00:00:00'
             )
         """)
         )
 
     database = Database(f"sqlite:///{path}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     database.migrate()
 

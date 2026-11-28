@@ -118,7 +118,7 @@ class CommentRenderingContracts(unittest.TestCase):
 
     def test_personal_feed_sqlite_create_and_update_use_identical_identity(self):
         """A remote comment in a local Person thread keeps its Actor on Edit."""
-        from tests.behavior.test_personal_feed_reply_ancestry import environment, comment
+        from behavior.test_personal_feed_reply_ancestry import environment, comment
         from src.personal_feed_discord_delivery_worker import PersonalFeedDiscordDeliveryWorker
 
         with tempfile.TemporaryDirectory() as tmp:

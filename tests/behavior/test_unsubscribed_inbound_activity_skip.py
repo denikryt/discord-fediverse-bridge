@@ -134,6 +134,12 @@ async def test_pending_follow_still_implicit_accepts_before_unsubscribed_skip(
         community_inbox_url=f"{community_actor_id}/inbox",
         status="pending",
     )
+    from sqlalchemy import select
+    from src.models import BridgeActorFollow
+    with database.immediate_session() as session:
+        follow = session.scalar(select(BridgeActorFollow))
+        follow.follow_dispatch_state = "sent"
+        follow.remote_software_profile = "threadiverse"
     database.remote_subscriptions.create_subscription(
         discord_channel_id=123,
         lemmy_community_actor_id=community_actor_id,

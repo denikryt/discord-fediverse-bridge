@@ -79,7 +79,7 @@ class FakeGateway:
 def _system(tmp_path):
     """Build the real Stage 4 persistence and service graph."""
     database = Database(f"sqlite:///{tmp_path / 'bridge.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -390,42 +390,23 @@ def test_legacy_stage3_database_migrates_profile_version_without_synthetic_sourc
     from sqlalchemy import create_engine, text
 
     database_path = tmp_path / "legacy.db"
+    from support.schema_snapshots import create_schema_database
+    create_schema_database(database_path, 0)
     engine = create_engine(f"sqlite:///{database_path}", future=True)
     with engine.begin() as connection:
-        connection.execute(
-            text("""
-            CREATE TABLE users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                discord_user_id VARCHAR(64) NOT NULL,
-                activitypub_username VARCHAR(255) NOT NULL,
-                actor_url VARCHAR(512) NOT NULL,
-                inbox_url VARCHAR(512) NOT NULL,
-                outbox_url VARCHAR(512) NOT NULL,
-                followers_url VARCHAR(512) NOT NULL,
-                public_key_pem TEXT NOT NULL,
-                private_key_pem TEXT NOT NULL,
-                display_name VARCHAR(30),
-                summary VARCHAR(500),
-                avatar_media_id INTEGER,
-                header_media_id INTEGER
-            )
-        """)
-        )
-        connection.execute(
-            text("""
-                INSERT INTO users (
-                    discord_user_id, activitypub_username, actor_url, inbox_url,
-                    outbox_url, followers_url, public_key_pem, private_key_pem
-                ) VALUES ('1', 'alice', 'https://bridge.example/actors/users/alice',
-                    'https://bridge.example/actors/users/alice/inbox',
-                    'https://bridge.example/actors/users/alice/outbox',
-                    'https://bridge.example/actors/users/alice/followers', 'public', 'private')
-            """)
-        )
+        connection.execute(text("""
+            INSERT INTO users(discord_user_id,activitypub_username,actor_url,inbox_url,
+                outbox_url,followers_url,public_key_pem,private_key_pem,created_at,updated_at)
+            VALUES('1','alice','https://bridge.example/actors/users/alice',
+                'https://bridge.example/actors/users/alice/inbox',
+                'https://bridge.example/actors/users/alice/outbox',
+                'https://bridge.example/actors/users/alice/followers',
+                'public','private',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+        """))
     engine.dispose()
 
     database = Database(f"sqlite:///{database_path}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate(
         Stage4IdentityMigrationConfig(
             public_origin="https://bridge.example", service_actor_identifier="bridge"

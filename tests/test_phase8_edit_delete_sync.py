@@ -26,6 +26,7 @@ from __future__ import annotations
 from support.runtime import build_test_policy_service
 
 from datetime import datetime, timezone
+from support.remote_groups import create_remote_root, create_remote_reply
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -54,7 +55,7 @@ COMMENT_AP_ID = f"https://{LEMMY_EXAMPLE_DOMAIN}/comment/1"
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite database for Phase 8 edit/delete sync tests."""
     database = Database(f"sqlite:///{tmp_path / 'phase8.db'}")
-    database.create_all()
+    database.migrate()
     for channel_id in (100, 101, 102):
         database.remote_subscriptions.create_subscription(
             discord_channel_id=channel_id,
@@ -238,6 +239,14 @@ def _fake_update_event(
     """Build a fake inbound AP update event."""
     return ActivityPubEvent.model_validate(
         {
+            "verified_sender_actor_id": f"https://{LEMMY_EXAMPLE_DOMAIN}/u/bob",
+            "source_activity_json": {
+                "id": f"delivery-{event_type}-1", "type": "Update" if event_type.endswith('updated') else "Delete",
+                "actor": f"https://{LEMMY_EXAMPLE_DOMAIN}/u/bob", "audience": COMMUNITY_ACTOR_URL, "to": [COMMUNITY_ACTOR_URL],
+                "object": {"id": ap_id, "type": "Page" if kind == 'post' else "Note",
+                           "attributedTo": f"https://{LEMMY_EXAMPLE_DOMAIN}/u/bob",
+                           "to": [COMMUNITY_ACTOR_URL], "content": body_markdown},
+            },
             "event_type": event_type,
             "delivery_id": f"delivery-{event_type}-1",
             "occurred_at": datetime.now(timezone.utc).isoformat(),
@@ -591,7 +600,7 @@ async def test_inbound_comment_update_edits_all_discord_deliveries(
     community_runtime = _community_runtime(database, bot=bot)
 
     # Set up thread group with two inbound deliveries.
-    thread_group = database.discord_fanout_groups.create_thread_group(
+    thread_group = create_remote_root(database,
         community_actor_id=COMMUNITY_ACTOR_URL,
         source_channel_id=None,
         source_thread_id=None,
@@ -613,7 +622,7 @@ async def test_inbound_comment_update_edits_all_discord_deliveries(
         discord_starter_message_id=998,
         role="inbound",
     )
-    message_group = database.discord_fanout_groups.create_message_group(
+    message_group = create_remote_reply(database,
         community_actor_id=COMMUNITY_ACTOR_URL,
         thread_group_id=thread_group.id,
         source_channel_id=None,
@@ -717,7 +726,7 @@ async def test_inbound_comment_delete_marks_all_discord_deliveries_deleted(
 
     community_runtime = _community_runtime(database, bot=bot)
 
-    thread_group = database.discord_fanout_groups.create_thread_group(
+    thread_group = create_remote_root(database,
         community_actor_id=COMMUNITY_ACTOR_URL,
         source_channel_id=None,
         source_thread_id=None,
@@ -739,7 +748,7 @@ async def test_inbound_comment_delete_marks_all_discord_deliveries_deleted(
         discord_starter_message_id=998,
         role="inbound",
     )
-    message_group = database.discord_fanout_groups.create_message_group(
+    message_group = create_remote_reply(database,
         community_actor_id=COMMUNITY_ACTOR_URL,
         thread_group_id=thread_group.id,
         source_channel_id=None,
@@ -814,7 +823,7 @@ async def test_inbound_post_delete_marks_all_thread_starters_deleted(
 
     community_runtime = _community_runtime(database, bot=bot)
 
-    thread_group = database.discord_fanout_groups.create_thread_group(
+    thread_group = create_remote_root(database,
         community_actor_id=COMMUNITY_ACTOR_URL,
         source_channel_id=None,
         source_thread_id=None,
@@ -902,7 +911,7 @@ async def test_dispatch_routes_post_deleted_with_existing_thread_group(
     community_runtime = _community_runtime(database, bot=bot)
 
     # Seed a real thread group with one inbound delivery.
-    thread_group = database.discord_fanout_groups.create_thread_group(
+    thread_group = create_remote_root(database,
         community_actor_id=COMMUNITY_ACTOR_URL,
         source_channel_id=None,
         source_thread_id=None,
@@ -977,7 +986,7 @@ async def test_inbound_post_update_edits_discord_thread_starters(
     community_runtime = _community_runtime(database, bot=bot)
 
     # Seed thread group with two inbound deliveries, each having its own starter message.
-    thread_group = database.discord_fanout_groups.create_thread_group(
+    thread_group = create_remote_root(database,
         community_actor_id=COMMUNITY_ACTOR_URL,
         source_channel_id=None,
         source_thread_id=None,
@@ -1144,7 +1153,7 @@ async def test_inbound_comment_update_preserves_username_header(tmp_path: Path) 
     community_runtime = _community_runtime(database, bot=bot)
 
     # Set up one inbound thread group and message group.
-    thread_group = database.discord_fanout_groups.create_thread_group(
+    thread_group = create_remote_root(database,
         community_actor_id=COMMUNITY_ACTOR_URL,
         source_channel_id=None,
         source_thread_id=None,
@@ -1159,7 +1168,7 @@ async def test_inbound_comment_update_preserves_username_header(tmp_path: Path) 
         discord_starter_message_id=999,
         role="inbound",
     )
-    message_group = database.discord_fanout_groups.create_message_group(
+    message_group = create_remote_reply(database,
         community_actor_id=COMMUNITY_ACTOR_URL,
         thread_group_id=thread_group.id,
         source_channel_id=None,

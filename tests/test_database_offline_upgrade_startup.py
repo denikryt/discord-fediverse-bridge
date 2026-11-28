@@ -14,7 +14,7 @@ from src.db.startup import prepare_sqlite_under_exclusive_lease
 from src.profile_media import FileLock
 
 
-FIXTURE = Path(__file__).parent / "fixtures/database/released_v0_schema.sql"
+FIXTURE = Path(__file__).resolve().parents[1] / "src/db/schema_versions/v0.sql"
 IDENTITY = Stage4IdentityMigrationConfig("https://bridge.example", "bridge")
 
 

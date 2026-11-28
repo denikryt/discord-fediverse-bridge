@@ -27,7 +27,7 @@ REPLY = AUTHOR + "/objects/comments/1"
 def _setup(tmp_path):
     """Create two tenant-owned host surfaces with the same external object IDs."""
     db = Database(f"sqlite:///{tmp_path / 'mutations.sqlite'}")
-    db.create_all()
+    db.migrate()
     groups = []
     for number, group_actor in enumerate((GROUP_A, GROUP_B), start=1):
         community = db.local_communities.create_local_community(

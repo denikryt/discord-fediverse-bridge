@@ -236,8 +236,7 @@ starting new binaries. Do not mix old and new code against one SQLite file.
 The new startup performs source validation, a protected no-clobber migration
 backup and an atomic `0→1→2` upgrade under the existing exclusive deployment
 lock, then reacquires a shared lifetime lock and validates v2 read-only.
-Keep a verified backup of the database and profile media. Supported v0 schemas
-are the tagged v0.1.0 schema and the recognised main schema; an unknown schema
+Keep a verified backup of the database and profile media. The supported v0 source is the tagged v0.1.0 schema; an unknown schema
 stops startup without migration. The automatic migration backup is stored in
 `/data/backups/migrations/` when the database is `/data/bridge.db`.
 

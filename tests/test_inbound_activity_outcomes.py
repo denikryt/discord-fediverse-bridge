@@ -30,7 +30,7 @@ def test_outcome_values_are_unique_and_fit_receipt_column() -> None:
 def test_fresh_schema_has_nullable_outcome_column(tmp_path: Path) -> None:
     """A fresh database should create the optional semantic outcome column."""
     database = Database(f"sqlite:///{tmp_path / 'fresh.db'}")
-    database.create_all()
+    database.migrate()
 
     columns = {
         column["name"]: column
@@ -48,7 +48,7 @@ def test_supported_release_v0_upgrade_preserves_unknown_receipt_outcome(tmp_path
     supported historical source rather than bypassing its schema admission.
     """
     db_path = tmp_path / "legacy.db"
-    historical_schema = Path(__file__).parent / "fixtures/database/released_v0_schema.sql"
+    historical_schema = Path(__file__).resolve().parents[1] / "src/db/schema_versions/v0.sql"
     with sqlite3.connect(db_path) as connection:
         connection.executescript(historical_schema.read_text(encoding="utf-8"))
         connection.execute("""
@@ -69,7 +69,7 @@ def test_supported_release_v0_upgrade_preserves_unknown_receipt_outcome(tmp_path
                 "SELECT delivery_id, status, detail, outcome FROM activitypub_event_receipts"
             )).one()
             version = connection.exec_driver_sql("PRAGMA user_version").scalar_one()
-        assert version == 1
+        assert version == 2
         assert row == ("delivery-1", "skipped", "legacy detail", None)
     finally:
         database.close()
@@ -78,7 +78,7 @@ def test_supported_release_v0_upgrade_preserves_unknown_receipt_outcome(tmp_path
 def test_repository_updates_status_outcome_and_detail_together(tmp_path: Path) -> None:
     """One repository transition should persist the complete terminal result."""
     database = Database(f"sqlite:///{tmp_path / 'receipt.db'}")
-    database.create_all()
+    database.migrate()
     database.event_receipts.create_event_receipt(
         delivery_id="delivery-1",
         event_type="post.created",
@@ -103,7 +103,7 @@ def test_repository_updates_status_outcome_and_detail_together(tmp_path: Path) -
 def test_retry_start_clears_stale_terminal_outcome(tmp_path: Path) -> None:
     """Restarting a retry must not expose the previous attempt's outcome."""
     database = Database(f"sqlite:///{tmp_path / 'retry.db'}")
-    database.create_all()
+    database.migrate()
     database.event_receipts.create_event_receipt(
         delivery_id="delivery-1",
         event_type="comment.created",
@@ -132,7 +132,7 @@ def test_duplicate_legacy_receipt_returns_null_outcome_without_inference(
 ) -> None:
     """Duplicate responses must not derive missing outcomes from legacy detail."""
     database = Database(f"sqlite:///{tmp_path / 'legacy-duplicate.db'}")
-    database.create_all()
+    database.migrate()
     database.event_receipts.create_event_receipt(
         delivery_id="delivery-1",
         event_type="post.created",

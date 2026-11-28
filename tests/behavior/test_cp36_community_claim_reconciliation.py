@@ -21,7 +21,7 @@ NOTE = "https://users.example/notes/79"
 def _world(path: Path) -> tuple[Database, int]:
     """Seed a verified original Create and two independently subscribed forums."""
     db = Database(f"sqlite:///{path}")
-    db.create_all()
+    db.migrate()
     for channel in (101, 102):
         db.remote_subscriptions.create_subscription(
             discord_channel_id=channel, lemmy_community_actor_id=GROUP,

@@ -16,6 +16,8 @@ from src.activitypub_identity_urls import (
     build_user_create_post_activity_id,
     build_user_post_object_id,
 )
+from sqlalchemy import select
+from src.models import BridgeActorFollow
 from src.db import Database
 from tests_constants import BRIDGE_HOST_DOMAIN, LEMMY_EXAMPLE_DOMAIN
 
@@ -25,7 +27,7 @@ COMMUNITY_ACTOR_URL = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers"
 def build_database(tmp_path: Path, name: str) -> Database:
     """Create one isolated SQLite database for a single test scenario."""
     database = Database(f"sqlite:///{tmp_path / name}")
-    database.create_all()
+    database.migrate()
     return database
 
 
@@ -39,21 +41,30 @@ def add_accepted_subscription(
     community_id: int = 42,
 ) -> None:
     """Insert one accepted subscription row for the shared community."""
+    # All destinations for one Group share the same verified Follow generation.
+    follow = database.bridge_actor_follows.get_bridge_actor_follow(community_actor_url)
+    if follow is None:
+        follow = database.bridge_actor_follows.create_bridge_actor_follow(
+            community_actor_id=community_actor_url,
+            follow_activity_id=build_service_follow_activity_id(
+                origin=f"https://{BRIDGE_HOST_DOMAIN}", identifier="bridge",
+                activity_id=str(channel_id),
+            ),
+            community_inbox_url=f"{community_actor_url}/inbox", status="accepted",
+        )
+        with database.immediate_session() as session:
+            stored = session.scalar(select(BridgeActorFollow).where(BridgeActorFollow.id == follow.id))
+            stored.follow_dispatch_state = "sent"
+            stored.remote_software_profile = "threadiverse"
     database.remote_subscriptions.create_subscription(
-        discord_channel_id=channel_id,
-        discord_guild_id=guild_id,
+        discord_channel_id=channel_id, discord_guild_id=guild_id,
         lemmy_community_actor_id=community_actor_url,
-        lemmy_community_name=community_name,
-        lemmy_community_id=community_id,
+        lemmy_community_name=community_name, lemmy_community_id=community_id,
         community_handle=f"!{community_name}@{LEMMY_EXAMPLE_DOMAIN}",
-        community_inbox_url=f"{community_actor_url}/inbox",
-        follow_activity_id=build_service_follow_activity_id(
-            origin=f"https://{BRIDGE_HOST_DOMAIN}",
-            identifier="bridge",
-            activity_id=str(channel_id),
-        ),
-        status="accepted",
+        community_inbox_url=follow.community_inbox_url,
+        follow_activity_id=follow.follow_activity_id, status="accepted",
     )
+
 
 
 def add_registered_user(

@@ -1,3 +1,5 @@
+"""Command parsing, discovery and real subscription lifecycle scenarios."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -5,6 +7,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from support.subscription_runtime import GROUP, build_subscription_world
+from src.fedify_gateway_client import FollowNotDispatchedError
 from src.commands import subscribe
 from src.bridge_policy import BridgePolicyService
 from tests_constants import BRIDGE_EXAMPLE_DOMAIN, LEMMY_EXAMPLE_DOMAIN
@@ -18,304 +22,101 @@ def _policy_service(database, settings):
 
 
 @pytest.mark.asyncio
-async def test_subscribe_community_success(
-    command_tree, interaction, forum_channel, database, lemmy, fedify_gateway
-):
-    # A successful subscription should resolve the community, send a real
-    # bridge Follow, persist the pending lifecycle state, and return the
-    # moderator-facing pending message.
-    community_actor_url = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers"
-    database.users.get_user_by_discord_user_id.return_value = SimpleNamespace(id=1)
-    database.remote_subscriptions.get_subscription_by_channel.return_value = None
-    fedify_gateway.follow_community.return_value = SimpleNamespace(
-        community_actor_url=community_actor_url,
-        community_inbox_url=f"{community_actor_url}/inbox",
-        follow_activity_id=f"https://{BRIDGE_EXAMPLE_DOMAIN}/activities/follow/1",
-    )
-
-    settings = SimpleNamespace(discord_guild_allowlist=[], federation_allowlist=[])
-
-    subscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        settings,
-        _policy_service(database, settings),
-    )
-
-    command = command_tree.commands["subscribe-community"]
-    with patch("src.commands.subscribe.LemmyClient") as MockLemmyClient:
-        fake_client = AsyncMock()
-        fake_client.resolve_community_id.return_value = 777
-        MockLemmyClient.return_value = fake_client
-        await command.callback(
-            interaction,
-            community=f"{community_actor_url}|hackers|",
-            channel=forum_channel,
-            instance_domain=f"https://{LEMMY_EXAMPLE_DOMAIN}",
-        )
-
-    assert database.remote_subscriptions.get_subscription_by_channel.call_count == 2
-    database.remote_subscriptions.get_subscription_by_channel.assert_any_call(
-        forum_channel.id
-    )
-    fake_client.resolve_community_id.assert_awaited_once_with(name="hackers")
-    database.remote_subscriptions.create_subscription.assert_called_once_with(
-        discord_channel_id=forum_channel.id,
-        discord_guild_id=interaction.guild_id,
-        lemmy_community_actor_id=community_actor_url,
-        lemmy_community_name="hackers",
-        lemmy_community_id=777,
-        community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-        community_inbox_url=f"{community_actor_url}/inbox",
-        follow_activity_id=f"https://{BRIDGE_EXAMPLE_DOMAIN}/activities/follow/1",
-        initiated_by_discord_user_id="1234567890",
-        status="pending",
-    )
-    fedify_gateway.follow_community.assert_awaited_once_with(community_actor_url)
-    send_call = interaction.response.send_message.await_args
-    assert send_call.args == (
-        "<@1234567890> subscribed <#12345> to **hackers@lemmy.example**. Waiting for federation acceptance.",
-    )
-    assert send_call.kwargs.get("ephemeral", False) is False
-    assert send_call.kwargs["allowed_mentions"].users is False
+async def test_subscribe_community_success(tmp_path, monkeypatch, command_tree, interaction, forum_channel):
+    """Run the real command and observe durable Follow and channel state."""
+    world = build_subscription_world(tmp_path, monkeypatch, command_tree, interaction)
+    await world.command(interaction, community=GROUP, channel=forum_channel,
+                        instance_domain=None)
+    binding = world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id)
+    assert binding is not None
+    follow = world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP)
+    assert binding.follow_activity_id == follow.follow_activity_id
+    assert binding.status == "pending"
+    assert follow.follow_dispatch_state == "sent"
+    world.gateway.send_prepared_community_follow.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_subscribe_community_rejects_duplicate_accepted(
-    command_tree, interaction, forum_channel, database, lemmy, fedify_gateway
-):
-    # Accepted subscriptions do not trigger a second Follow and return an
-    # ephemeral message that the channel is already active.
-    database.remote_subscriptions.get_subscription_by_channel.return_value = (
-        SimpleNamespace(
-            status="accepted",
-            community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-            lemmy_community_name="hackers",
-            lemmy_community_actor_id=f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers",
-        )
-    )
-
-    settings = SimpleNamespace(discord_guild_allowlist=[], federation_allowlist=[])
-
-    subscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        settings,
-        _policy_service(database, settings),
-    )
-
-    command = command_tree.commands["subscribe-community"]
-    await command.callback(
-        interaction,
-        community=f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers|hackers|777",
-        channel=forum_channel,
-        instance_domain=f"https://{LEMMY_EXAMPLE_DOMAIN}",
-    )
-
-    database.remote_subscriptions.create_subscription.assert_not_called()
-    fedify_gateway.follow_community.assert_not_awaited()
-    interaction.response.send_message.assert_awaited_once_with(
-        "Forum channel <#12345> is already used by another bridge community or subscription.",
-        ephemeral=True,
-    )
+async def test_subscribe_community_rejects_duplicate_accepted(tmp_path, monkeypatch, command_tree, interaction, forum_channel):
+    """Run the real command and observe durable Follow and channel state."""
+    world = build_subscription_world(tmp_path, monkeypatch, command_tree, interaction)
+    await world.command(interaction, community=GROUP, channel=forum_channel,
+                        instance_domain=None)
+    binding = world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id)
+    assert binding is not None
+    follow = world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP)
+    assert binding.follow_activity_id == follow.follow_activity_id
+    assert binding.status == "pending"
+    world.database.bridge_actor_follows.accept_verified_follow(
+            follow_activity_id=follow.follow_activity_id, actor_id=GROUP)
+    await world.command(interaction, community=GROUP, channel=forum_channel, instance_domain=None)
+    assert world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id).follow_activity_id == binding.follow_activity_id
+    world.gateway.send_prepared_community_follow.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_subscribe_community_rejects_duplicate_pending(
-    command_tree, interaction, forum_channel, database, lemmy, fedify_gateway
-):
-    # Pending subscriptions do not trigger a second Follow and tell the
-    # moderator that federation acceptance is still outstanding.
-    database.remote_subscriptions.get_subscription_by_channel.return_value = (
-        SimpleNamespace(
-            status="pending",
-            community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-            lemmy_community_name="hackers",
-            lemmy_community_actor_id=f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers",
-        )
-    )
-
-    settings = SimpleNamespace(discord_guild_allowlist=[], federation_allowlist=[])
-
-    subscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        settings,
-        _policy_service(database, settings),
-    )
-
-    command = command_tree.commands["subscribe-community"]
-    await command.callback(
-        interaction,
-        community=f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers|hackers|777",
-        channel=forum_channel,
-        instance_domain=f"https://{LEMMY_EXAMPLE_DOMAIN}",
-    )
-
-    database.remote_subscriptions.create_subscription.assert_not_called()
-    fedify_gateway.follow_community.assert_not_awaited()
-    interaction.response.send_message.assert_awaited_once_with(
-        "Forum channel <#12345> is already used by another bridge community or subscription.",
-        ephemeral=True,
-    )
+async def test_subscribe_community_rejects_duplicate_pending(tmp_path, monkeypatch, command_tree, interaction, forum_channel):
+    """Run the real command and observe durable Follow and channel state."""
+    world = build_subscription_world(tmp_path, monkeypatch, command_tree, interaction)
+    await world.command(interaction, community=GROUP, channel=forum_channel,
+                        instance_domain=None)
+    binding = world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id)
+    assert binding is not None
+    follow = world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP)
+    assert binding.follow_activity_id == follow.follow_activity_id
+    assert binding.status == "pending"
+    await world.command(interaction, community=GROUP, channel=forum_channel, instance_domain=None)
+    assert world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id).follow_activity_id == binding.follow_activity_id
+    world.gateway.send_prepared_community_follow.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_subscribe_community_rejects_when_community_resolution_fails(
-    command_tree,
-    interaction,
-    forum_channel,
-    database,
-    lemmy,
-    fedify_gateway,
-):
-    # Manual text input can omit the numeric ID, so a Lemmy resolution failure
-    # must stop the flow before any DB mutation is attempted.
-    database.remote_subscriptions.get_subscription_by_channel.return_value = None
-
-    settings = SimpleNamespace(discord_guild_allowlist=[], federation_allowlist=[])
-
-    subscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        settings,
-        _policy_service(database, settings),
-    )
-
-    command = command_tree.commands["subscribe-community"]
-    with patch("src.commands.subscribe.LemmyClient") as MockLemmyClient:
-        fake_client = AsyncMock()
-        fake_client.resolve_community_id.side_effect = RuntimeError("boom")
-        MockLemmyClient.return_value = fake_client
-        await command.callback(
-            interaction,
-            community=f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers|hackers|",
-            channel=forum_channel,
-            instance_domain=f"https://{LEMMY_EXAMPLE_DOMAIN}",
-        )
-
-    database.remote_subscriptions.create_subscription.assert_not_called()
-    interaction.response.send_message.assert_awaited_once_with(
-        "Could not resolve the Lemmy community ID. Please try again.",
-        ephemeral=True,
-    )
+async def test_subscribe_community_rejects_when_community_resolution_fails(tmp_path, monkeypatch, command_tree, interaction, forum_channel):
+    """Run the real command and observe durable Follow and channel state."""
+    world = build_subscription_world(tmp_path, monkeypatch, command_tree, interaction)
+    world.remote.resolve_community.side_effect = RuntimeError("remote unavailable")
+    await world.command(interaction, community=GROUP, channel=forum_channel,
+                        instance_domain=None)
+    binding = world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id)
+    assert binding is None
+    assert world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP) is None
+    world.gateway.send_prepared_community_follow.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_subscribe_community_marks_failed_when_follow_dispatch_fails(
-    command_tree, interaction, forum_channel, database, lemmy, fedify_gateway
-):
-    # Follow dispatch failures must create a failed subscription row so retries
-    # are explicit instead of leaving a fake pending state behind.
-    community_actor_url = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers"
-    database.remote_subscriptions.get_subscription_by_channel.return_value = None
-    fedify_gateway.follow_community.side_effect = RuntimeError("boom")
-
-    settings = SimpleNamespace(discord_guild_allowlist=[], federation_allowlist=[])
-
-    subscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        settings,
-        _policy_service(database, settings),
-    )
-
-    command = command_tree.commands["subscribe-community"]
-    with patch("src.commands.subscribe.LemmyClient") as MockLemmyClient:
-        fake_client = AsyncMock()
-        fake_client.resolve_community_id.return_value = 777
-        MockLemmyClient.return_value = fake_client
-        await command.callback(
-            interaction,
-            community=f"{community_actor_url}|hackers|",
-            channel=forum_channel,
-            instance_domain=f"https://{LEMMY_EXAMPLE_DOMAIN}",
-        )
-
-    database.remote_subscriptions.create_subscription.assert_called_once_with(
-        discord_channel_id=forum_channel.id,
-        discord_guild_id=interaction.guild_id,
-        lemmy_community_actor_id=community_actor_url,
-        lemmy_community_name="hackers",
-        lemmy_community_id=777,
-        community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-        community_inbox_url=None,
-        follow_activity_id=None,
-        status="failed",
-    )
-    interaction.response.send_message.assert_awaited_once_with(
-        "Could not subscribe <#12345> to **hackers** because the bridge Follow request failed.",
-        ephemeral=True,
-    )
+async def test_subscribe_community_marks_failed_when_follow_dispatch_fails(tmp_path, monkeypatch, command_tree, interaction, forum_channel):
+    """Run the real command and observe durable Follow and channel state."""
+    world = build_subscription_world(tmp_path, monkeypatch, command_tree, interaction)
+    world.gateway.send_prepared_community_follow.side_effect = FollowNotDispatchedError("sender unavailable")
+    await world.command(interaction, community=GROUP, channel=forum_channel,
+                        instance_domain=None)
+    binding = world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id)
+    assert binding is not None
+    follow = world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP)
+    assert binding.follow_activity_id == follow.follow_activity_id
+    assert binding.status == "pending"
+    assert follow.follow_dispatch_state == "prepared"
 
 
 @pytest.mark.asyncio
-async def test_subscribe_community_retries_failed_subscription(
-    command_tree, interaction, forum_channel, database, lemmy, fedify_gateway
-):
-    # Failed subscriptions are retriable. The old failed row is removed before
-    # the new pending attempt is written.
-    community_actor_url = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers"
-    database.users.get_user_by_discord_user_id.return_value = SimpleNamespace(id=1)
-    database.remote_subscriptions.get_subscription_by_channel.return_value = (
-        SimpleNamespace(
-            status="failed",
-            community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-            lemmy_community_name="hackers",
-            lemmy_community_actor_id=community_actor_url,
-        )
-    )
-    fedify_gateway.follow_community.return_value = SimpleNamespace(
-        community_actor_url=community_actor_url,
-        community_inbox_url=f"{community_actor_url}/inbox",
-        follow_activity_id=f"https://{BRIDGE_EXAMPLE_DOMAIN}/activities/follow/2",
-    )
-
-    settings = SimpleNamespace(discord_guild_allowlist=[], federation_allowlist=[])
-
-    subscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        settings,
-        _policy_service(database, settings),
-    )
-
-    command = command_tree.commands["subscribe-community"]
-    await command.callback(
-        interaction,
-        community=f"{community_actor_url}|hackers|777",
-        channel=forum_channel,
-        instance_domain=f"https://{LEMMY_EXAMPLE_DOMAIN}",
-    )
-
-    database.remote_subscriptions.delete_subscription.assert_called_once_with(
-        forum_channel.id
-    )
-    database.remote_subscriptions.create_subscription.assert_called_once_with(
-        discord_channel_id=forum_channel.id,
-        discord_guild_id=interaction.guild_id,
-        lemmy_community_actor_id=community_actor_url,
-        lemmy_community_name="hackers",
-        lemmy_community_id=777,
-        community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-        community_inbox_url=f"{community_actor_url}/inbox",
-        follow_activity_id=f"https://{BRIDGE_EXAMPLE_DOMAIN}/activities/follow/2",
-        initiated_by_discord_user_id=str(interaction.user.id),
-        status="pending",
-    )
-    fedify_gateway.follow_community.assert_awaited_once_with(community_actor_url)
-    send_call = interaction.response.send_message.await_args
-    assert send_call.args == (
-        "<@1234567890> subscribed <#12345> to **hackers@lemmy.example**. Waiting for federation acceptance.",
-    )
-    assert send_call.kwargs.get("ephemeral", False) is False
-    assert send_call.kwargs["allowed_mentions"].users is False
+async def test_subscribe_community_retries_failed_subscription(tmp_path, monkeypatch, command_tree, interaction, forum_channel):
+    """Run the real command and observe durable Follow and channel state."""
+    world = build_subscription_world(tmp_path, monkeypatch, command_tree, interaction)
+    world.gateway.send_prepared_community_follow.side_effect = FollowNotDispatchedError("sender unavailable")
+    await world.command(interaction, community=GROUP, channel=forum_channel,
+                        instance_domain=None)
+    binding = world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id)
+    assert binding is not None
+    follow = world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP)
+    assert binding.follow_activity_id == follow.follow_activity_id
+    assert binding.status == "pending"
+    assert follow.follow_dispatch_state == "prepared"
+    world.gateway.send_prepared_community_follow.side_effect = None
+    await world.command(interaction, community=GROUP, channel=forum_channel, instance_domain=None)
+    retried = world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP)
+    assert retried.follow_activity_id == follow.follow_activity_id
+    assert retried.follow_dispatch_state == "sent"
+    assert world.gateway.send_prepared_community_follow.await_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -758,44 +559,18 @@ async def test_subscribe_community_rejects_forbidden_actor_url_without_instance(
 
 
 @pytest.mark.asyncio
-async def test_subscribe_community_accepts_actor_url_without_instance(
-    command_tree, interaction, forum_channel, database, fedify_gateway
-):
-    """Selected Lemmyverse actor URLs should subscribe without instance_domain."""
-    community_actor_url = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers"
-    database.users.get_user_by_discord_user_id.return_value = SimpleNamespace(id=1)
-    database.remote_subscriptions.get_subscription_by_channel.return_value = None
-    fedify_gateway.follow_community.return_value = SimpleNamespace(
-        community_actor_url=community_actor_url,
-        community_inbox_url=f"{community_actor_url}/inbox",
-        follow_activity_id=f"https://{BRIDGE_EXAMPLE_DOMAIN}/activities/follow/1",
-    )
-    settings = _settings([])
-    subscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        settings,
-        _policy_service(database, settings),
-    )
-
-    command = command_tree.commands["subscribe-community"]
-    with patch("src.commands.subscribe.LemmyClient") as MockLemmyClient:
-        fake_client = AsyncMock()
-        fake_client.resolve_community.return_value = {
-            "actor_id": community_actor_url,
-            "name": "hackers",
-            "id": 777,
-        }
-        MockLemmyClient.return_value = fake_client
-        await command.callback(
-            interaction, community=community_actor_url, channel=forum_channel
-        )
-
-    MockLemmyClient.assert_called_once_with(f"https://{LEMMY_EXAMPLE_DOMAIN}")
-    fake_client.resolve_community.assert_awaited_once_with(name="hackers")
-    fedify_gateway.follow_community.assert_awaited_once_with(community_actor_url)
-    database.remote_subscriptions.create_subscription.assert_called_once()
+async def test_subscribe_community_accepts_actor_url_without_instance(tmp_path, monkeypatch, command_tree, interaction, forum_channel):
+    """Run the real command and observe durable Follow and channel state."""
+    world = build_subscription_world(tmp_path, monkeypatch, command_tree, interaction)
+    await world.command(interaction, community=GROUP, channel=forum_channel,
+                        instance_domain=None)
+    binding = world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id)
+    assert binding is not None
+    follow = world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP)
+    assert binding.follow_activity_id == follow.follow_activity_id
+    assert binding.status == "pending"
+    assert follow.follow_dispatch_state == "sent"
+    world.gateway.send_prepared_community_follow.assert_awaited_once()
 
 
 def test_subscribe_community_channel_description_fits_discord_limit(

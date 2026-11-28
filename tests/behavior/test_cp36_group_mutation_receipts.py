@@ -40,7 +40,7 @@ async def _actor(_group: str) -> dict:
 def _setup(path: Path) -> tuple[Database, GroupViewMutationService]:
     """Seed the same accepted Follow, subscription and immutable first Create."""
     db = Database(f'sqlite:///{path}')
-    db.create_all()
+    db.migrate()
     with db.session() as session:
         session.add(BridgeActorFollow(
             community_actor_id=GROUP, follow_activity_id=GROUP+'/follows/1',

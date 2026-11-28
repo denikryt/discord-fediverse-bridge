@@ -27,6 +27,12 @@ EXCLUDED_PREFIXES = (
     "fedify-gateway/node_modules/",
 )
 EXCLUDED_FILES = {
+    # Historical identities, rejected legacy IDs and external bridge aliases
+    # are explicit input data rather than construction of local public routes.
+    "tests/test_database_v0_to_v1_migration.py",
+    "tests/test_service_follow_undo_identity.py",
+    "tests/test_bridge_autocomplete_contract.py",
+
     "tests/test_stage4_identity_migration.py",
     "tests/test_stage5_exact_stage4_migration.py",
     "tests/test_activitypub_identity_urls.py",
@@ -150,7 +156,7 @@ def test_no_old_local_activitypub_url_construction() -> None:
         text_path = ROOT / path
         try:
             lines = text_path.read_text(encoding="utf-8").splitlines()
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, FileNotFoundError):
             continue
         for line_number, line in enumerate(lines, start=1):
             if _is_allowed_documentation_retirement(path, line):

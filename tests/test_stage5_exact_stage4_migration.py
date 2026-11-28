@@ -1,4 +1,4 @@
-"""Exact Stage 4 database upgrade preservation for Stage 5."""
+"""Preserve a populated v1 delivery graph through the v2 upgrade."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from sqlalchemy import text
 from src.db import Database
 from src.db.migrations import Stage4IdentityMigrationConfig
 
-_STAGE4_SCHEMA = Path(__file__).with_name("fixtures") / "stage4_schema.sql"
+_V1_SCHEMA = Path(__file__).resolve().parents[1] / "src/db/schema_versions/v1.sql"
 _AFFECTED_TABLES = (
     "published_activity_objects",
     "user_actor_outbound_sources",
@@ -70,8 +70,8 @@ def _schema_signature(connection: Any, table: str) -> dict[str, Any]:
     }
 
 
-def _build_exact_stage4_database(path: Path) -> None:
-    schema_sql = _STAGE4_SCHEMA.read_text(encoding="utf-8")
+def _build_v1_database(path: Path) -> None:
+    schema_sql = _V1_SCHEMA.read_text(encoding="utf-8")
     connection = sqlite3.connect(path)
     try:
         connection.executescript(schema_sql)
@@ -101,11 +101,11 @@ def _build_exact_stage4_database(path: Path) -> None:
             );
 
             INSERT INTO published_activity_objects (
-                id, actor_username, actor_url, community_actor_url, activity_id,
+                publication_context, content_revision, desired_kind, discord_reconciliation_needed, discord_reconciliation_attempt_count, id, actor_username, actor_url, community_actor_url, activity_id,
                 object_id, kind, title, body_markdown, in_reply_to_object_id,
                 discord_channel_id, discord_message_id, published_at, created_at
             ) VALUES (
-                31, 'alice', 'https://bridge.example/actors/users/alice',
+                'community', 1, 'none', 0, 0, 31, 'alice', 'https://bridge.example/actors/users/alice',
                 'https://bridge.example/actors/communities/test',
                 'https://bridge.example/activities/create/31',
                 'https://bridge.example/objects/31', 'post', 'Original title',
@@ -114,15 +114,15 @@ def _build_exact_stage4_database(path: Path) -> None:
             );
 
             INSERT INTO user_actor_outbound_sources (
-                id, user_id, source_kind, logical_version, activity_id,
-                profile_snapshot_json, activity_json, state,
+                ordering_key, id, user_id, source_kind, logical_version, activity_id,
+                snapshot_json, activity_json, state,
                 render_attempt_count, last_render_attempted_at, last_error,
                 next_attempt_at, created_at, updated_at
             ) VALUES (
-                61, 41, 'profile_update', 7,
-                'https://bridge.example/activities/profile/7',
+                'profile:41', 61, 41, 'profile_update', 7,
+                'https://bridge.example/actors/users/alice/activities/update/profile/7',
                 '{"displayName":"Alice"}',
-                '{"id":"https://bridge.example/activities/profile/7"}',
+                '{"id":"https://bridge.example/actors/users/alice/activities/update/profile/7"}',
                 'ready', 2, CURRENT_TIMESTAMP, 'old render error',
                 CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
             );
@@ -156,10 +156,10 @@ def _build_exact_stage4_database(path: Path) -> None:
         connection.close()
 
 
-def test_exact_stage4_delivery_graph_survives_complete_stage5_upgrade(tmp_path) -> None:
-    """Upgrade the real Stage 4 schema and preserve the complete delivery graph."""
+def test_v1_delivery_graph_survives_complete_v2_upgrade(tmp_path) -> None:
+    """Upgrade the frozen v1 schema and preserve the complete delivery graph."""
     path = tmp_path / "stage4.db"
-    _build_exact_stage4_database(path)
+    _build_v1_database(path)
 
     before = sqlite3.connect(path)
     try:
@@ -167,13 +167,13 @@ def test_exact_stage4_delivery_graph_survives_complete_stage5_upgrade(tmp_path) 
             row[1]
             for row in before.execute("PRAGMA table_info(published_activity_objects)")
         }
-        assert "desired_kind" not in published_columns
-        assert "discord_reconciliation_needed" not in published_columns
+        assert "desired_kind" in published_columns
+        assert "discord_reconciliation_needed" in published_columns
         assert (
             before.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_actor_content_mutations'"
             ).fetchone()
-            is None
+            is not None
         )
     finally:
         before.close()
@@ -251,7 +251,6 @@ def test_exact_stage4_delivery_graph_survives_complete_stage5_upgrade(tmp_path) 
 
     fresh_path = tmp_path / "fresh.db"
     fresh = Database(f"sqlite:///{fresh_path}")
-    fresh.create_all()
     fresh.migrate()
     with fresh.engine.connect() as connection:
         fresh_signatures = {

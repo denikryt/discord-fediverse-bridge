@@ -17,8 +17,13 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-pip python3-venv \
     && rm -rf /var/lib/apt/lists/*
+COPY fedify-gateway/pyproject.toml fedify-gateway/uv.lock ./fedify-gateway/
+# Keep the gateway's Python 3.11 helper on its own hash-checked dependency set.
 RUN python3 -m venv /app/.venv \
-    && /app/.venv/bin/pip install --no-cache-dir "pydantic>=2,<3"
+    && /app/.venv/bin/pip install --no-cache-dir uv==0.13.9 \
+    && /app/.venv/bin/uv export --locked --project /app/fedify-gateway --no-dev --no-emit-project --no-header --no-annotate -o /tmp/gateway-python-requirements.txt \
+    && /app/.venv/bin/pip install --no-cache-dir --require-hashes -r /tmp/gateway-python-requirements.txt \
+    && rm /tmp/gateway-python-requirements.txt
 COPY VERSION ./VERSION
 COPY pyproject.toml ./pyproject.toml
 COPY src ./src

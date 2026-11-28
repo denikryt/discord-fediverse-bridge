@@ -72,7 +72,14 @@ function route(db: DatabaseSync, path: string, method: string, body: string, res
   if (path === "/internal/fedify/actors/communities/resolve") { const value=JSON.parse(body) as {actor_url:string}; return row(res, one(db, "SELECT slug, actor_url, inbox_url, outbox_url, followers_url, display_name, summary, public_key_pem, private_key_pem FROM local_communities WHERE actor_url = ?", value.actor_url)); }
   if (path === "/internal/fedify/communities") return json(res, { items: all(db, "SELECT id, slug, display_name, summary, actor_url FROM local_communities ORDER BY LOWER(display_name), LOWER(slug), id") });
   if (path === "/internal/fedify/communities/subscribers") { const value=JSON.parse(body) as {actor_url:string}; const c=one(db,"SELECT id FROM local_communities WHERE actor_url = ?",value.actor_url); if(c==null)return missing(res); return json(res,{items:all(db,"SELECT remote_actor_id, remote_inbox_url, follow_activity_id, status FROM remote_subscribers WHERE local_community_id = ? AND status = 'accepted' ORDER BY created_at, id",Number(c.id))}); }
-  if (path === "/internal/fedify/published-objects/resolve") { const value=JSON.parse(body) as {object_id?:string;activity_id?:string}; const column=value.object_id!=null?"object_id":"activity_id"; return row(res,one(db,`SELECT actor_username, actor_url, community_actor_url, activity_id, object_id, kind, title, body_markdown, in_reply_to_object_id, published_at, discord_channel_id, discord_message_id FROM published_activity_objects WHERE ${column} = ?`,value.object_id??value.activity_id)); }
+  if (path === "/internal/fedify/published-objects/resolve") {
+    const value = JSON.parse(body) as { object_id?: string; activity_id?: string };
+    const column = value.object_id != null ? "object_id" : "activity_id";
+    const stored = one(db, `SELECT actor_username, actor_url, community_actor_url, activity_id, object_id, kind, title, body_markdown, in_reply_to_object_id, published_at, discord_channel_id, discord_message_id FROM published_activity_objects WHERE ${column} = ?`, value.object_id ?? value.activity_id);
+    // This fixture predates direct Person recipients; expose their empty
+    // audience explicitly so the client sees the current Python response shape.
+    return row(res, stored == null ? null : { ...stored, direct_person_actor_ids: [] });
+  }
   if (path === "/internal/fedify/message-mappings/resolve") { const value=JSON.parse(body) as {object_id:string}; return row(res,one(db,"SELECT source_platform, source_id, activity_id, object_id, actor_url, community_actor_url, discord_channel_id, discord_message_id FROM message_mappings WHERE object_id = ?",value.object_id)); }
   if (path === "/internal/fedify/channel-community-subscriptions") return json(res,{items:all(db,"SELECT lemmy_community_actor_id AS community_actor_url, follow_activity_id, status FROM channel_community_subscriptions WHERE follow_activity_id IS NOT NULL ORDER BY created_at, id")});
   missing(res);

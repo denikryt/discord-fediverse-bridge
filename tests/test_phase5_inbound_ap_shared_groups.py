@@ -10,6 +10,8 @@ from __future__ import annotations
 from support.runtime import build_test_policy_service
 
 from datetime import datetime, timezone
+from support.db import add_accepted_subscription
+from support.gateway import render_community_create, build_gateway_mock
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -37,22 +39,13 @@ COMMENT2_AP_ID = f"https://{LEMMY_EXAMPLE_DOMAIN}/comment/2"
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite database for Phase 5 inbound AP scenario tests."""
     database = Database(f"sqlite:///{tmp_path / 'phase5.db'}")
-    database.create_all()
+    database.migrate()
     return database
 
 
 def _accepted_subscription(database: Database, *, channel_id: int) -> None:
-    """Insert one accepted community subscription for the shared hackers community."""
-    database.remote_subscriptions.create_subscription(
-        discord_channel_id=channel_id,
-        lemmy_community_actor_id=COMMUNITY_ACTOR_URL,
-        lemmy_community_name="hackers",
-        lemmy_community_id=42,
-        community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-        community_inbox_url=f"{COMMUNITY_ACTOR_URL}/inbox",
-        follow_activity_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/services/bridge/activities/follow/{channel_id}",
-        status="accepted",
-    )
+    """Prepare a consistent accepted Group destination."""
+    add_accepted_subscription(database, channel_id=channel_id)
 
 
 def _registered_user(database: Database) -> None:
@@ -72,12 +65,13 @@ def _registered_user(database: Database) -> None:
 
 def _publish_gateway() -> AsyncMock:
     """Build a mocked FedifyGatewayClient returning a valid PublishContentResult."""
-    gateway = AsyncMock()
+    gateway = build_gateway_mock()
     gateway.publish_content.return_value = PublishContentResult(
         activity_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/activities/create/comments/1",
         object_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/comments/1",
         community_actor_url=COMMUNITY_ACTOR_URL,
     )
+    gateway.render_community_create.side_effect = render_community_create
     return gateway
 
 
@@ -617,16 +611,19 @@ async def test_phase5_outbound_publish_does_not_create_post_link(
         author=author,
         channel=channel,
         reference=None,
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
 
     result = await runtime.handle_discord_message(message=message)
 
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted
     message_group = database.discord_fanout_groups.get_message_group_by_source_message(
         400
     )
     assert message_group is not None
-    gateway.publish_content.assert_awaited_once()
+    gateway.render_community_create.assert_awaited_once()
+    gateway.publish_content.assert_not_awaited()
 
     # No PostLink or CommentLink rows must exist.
     from src.models import PostLink, CommentLink

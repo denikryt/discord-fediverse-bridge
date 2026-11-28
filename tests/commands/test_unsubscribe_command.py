@@ -1,3 +1,5 @@
+"""Command rejection and durable destination removal scenarios."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -17,46 +19,23 @@ def _policy_service(database, settings):
 
 
 @pytest.mark.asyncio
-async def test_unsubscribe_channel_success(
-    command_tree, interaction, forum_channel, database, fedify_gateway
-):
-    # The command shows the existing community label in the success message and
-    # only deletes after confirming the mapping exists.
-    community_actor_url = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers"
-    database.remote_subscriptions.get_subscription_by_channel.return_value = (
-        SimpleNamespace(
-            lemmy_community_name="hackers",
-            lemmy_community_actor_id=community_actor_url,
-        )
-    )
-    database.remote_subscriptions.delete_subscription.return_value = True
-    # The operation reads the count before deletion, so two rows means one
-    # other channel still remains subscribed afterward.
-    database.remote_subscriptions.count_subscriptions_for_community.return_value = 2
-
+async def test_unsubscribe_channel_success(tmp_path, command_tree, interaction, forum_channel, fedify_gateway):
+    """Removing one of two destinations retains the shared accepted Follow."""
+    from support.db import build_database, add_accepted_subscription, add_registered_user
+    database = build_database(tmp_path, 'unsubscribe.db')
+    add_registered_user(database, discord_user_id=str(interaction.user.id))
+    actor = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers"
+    add_accepted_subscription(database, channel_id=forum_channel.id, guild_id=interaction.guild_id)
+    add_accepted_subscription(database, channel_id=54321, guild_id=interaction.guild_id)
     settings = SimpleNamespace(discord_guild_allowlist=[], federation_allowlist=[])
-
-    unsubscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        settings,
-        _policy_service(database, settings),
-    )
-
-    command = command_tree.commands["unsubscribe-channel"]
-    await command.callback(interaction, forum_channel)
-
-    assert database.remote_subscriptions.get_subscription_by_channel.call_count >= 1
-    database.remote_subscriptions.delete_subscription.assert_called_once_with(
-        forum_channel.id
-    )
-    send_call = interaction.response.send_message.await_args
-    assert send_call.args == (
-        "<@1234567890> unsubscribed <#12345> from **hackers@lemmy.example**.",
-    )
-    assert send_call.kwargs["allowed_mentions"].users is False
-    assert send_call.kwargs.get("ephemeral", False) is False
+    unsubscribe.register(command_tree, database, fedify_gateway, settings,
+                         _policy_service(database, settings))
+    await command_tree.commands['unsubscribe-channel'].callback(interaction, forum_channel)
+    assert database.remote_subscriptions.get_subscription_by_channel(forum_channel.id) is None
+    assert database.remote_subscriptions.get_subscription_by_channel(54321) is not None
+    assert database.bridge_actor_follows.get_bridge_actor_follow(actor).cancel_requested is False
+    fedify_gateway.unfollow_community.assert_not_awaited()
+    assert 'unsubscribed' in interaction.response.send_message.await_args.args[0]
 
 
 @pytest.mark.asyncio

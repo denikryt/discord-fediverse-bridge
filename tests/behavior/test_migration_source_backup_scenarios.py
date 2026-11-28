@@ -24,8 +24,8 @@ from src.profile_media import FileLock
 
 
 _FIXED_TIME = datetime(2026, 11, 11, 0, tzinfo=timezone.utc)
-_RELEASE_SQL = Path(__file__).parents[1] / "fixtures/database/released_v0_schema.sql"
-_KNOWN_MAIN_SQL = Path(__file__).parents[1] / "fixtures/database/known_main_v0_schema.sql"
+_RELEASE_SQL = Path(__file__).resolve().parents[2] / "src/db/schema_versions/v0.sql"
+_V1_SQL = Path(__file__).resolve().parents[2] / "src/db/schema_versions/v1.sql"
 
 
 def _tagged_release_database(tmp_path: Path) -> Path:
@@ -37,14 +37,14 @@ def _tagged_release_database(tmp_path: Path) -> Path:
     return path
 
 
-def _known_main_database_with_media(tmp_path: Path) -> tuple[Path, Path, bytes]:
+def _v1_database_with_media(tmp_path: Path) -> tuple[Path, Path, bytes]:
     """Populate one canonical main-schema writer with referenced profile bytes."""
     path = tmp_path / "main-v0.db"
     root = tmp_path / "media"
     # Restore the actual old-main migrated schema rather than asking the new
     # versioned runner to construct an old, unversioned database.
     with sqlite3.connect(path) as connection:
-        connection.executescript(_KNOWN_MAIN_SQL.read_text(encoding="utf-8"))
+        connection.executescript(_V1_SQL.read_text(encoding="utf-8"))
     database = Database(f"sqlite:///{path}")
     database.users.create_user(
         discord_user_id="user-1", activitypub_username="alice",
@@ -54,7 +54,7 @@ def _known_main_database_with_media(tmp_path: Path) -> tuple[Path, Path, bytes]:
         followers_url="https://bridge.example/actors/users/alice/followers",
         public_key_pem="fixture-public-key", private_key_pem="fixture-private-key",
     )
-    image = b"known-main-media-bytes"
+    image = b"v1-media-bytes"
     digest = hashlib.sha256(image).hexdigest()
     with database.engine.begin() as connection:
         connection.execute(text("""
@@ -123,14 +123,14 @@ def test_two_tagged_release_migration_backups_cannot_clobber_and_restore(
             assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
 
 
-def test_main_source_migration_backup_preserves_all_referenced_media(
+def test_v1_source_migration_backup_preserves_all_referenced_media(
     tmp_path: Path,
 ) -> None:
-    """A known-main source restores profile bytes alongside its SQL references."""
-    database, media_root, media = _known_main_database_with_media(tmp_path)
-    assert inspect_migration_backup_source(database) == "known_main_v0"
+    """A v1 source restores profile bytes alongside its SQL references."""
+    database, media_root, media = _v1_database_with_media(tmp_path)
+    assert inspect_migration_backup_source(database) == "ready_v1"
     archive = _migration_backup(database, media_root, tmp_path)
-    assert _manifest(archive)["source_profile"] == "known_main_v0"
+    assert _manifest(archive)["source_profile"] == "ready_v1"
     assert len(_manifest(archive)["media"]) == 1
     restored_media = tmp_path / "restored-media"
     restored_db = tmp_path / "restored.db"
@@ -138,7 +138,7 @@ def test_main_source_migration_backup_preserves_all_referenced_media(
         restored_db, restored_media, archive,
         deployment_lock_path=tmp_path / "restore.lock",
     )
-    assert inspect_migration_backup_source(restored_db) == "known_main_v0"
+    assert inspect_migration_backup_source(restored_db) == "ready_v1"
     assert (restored_media / "objects/aa/test-media").read_bytes() == media
     with sqlite3.connect(restored_db) as connection:
         assert connection.execute("SELECT avatar_media_id FROM users WHERE discord_user_id='user-1'").fetchone() == (7,)
@@ -161,7 +161,7 @@ def test_unknown_or_wrong_version_source_fails_before_backup_publication(
     release = _tagged_release_database(tmp_path)
     with sqlite3.connect(release) as connection:
         connection.execute("PRAGMA user_version=2")
-    with pytest.raises(RuntimeError, match="unversioned v0"):
+    with pytest.raises(RuntimeError, match="admitted v0 or v1"):
         _migration_backup(release, tmp_path / "media", tmp_path)
     assert not (tmp_path / "backups" / "migrations").exists()
 
@@ -170,7 +170,7 @@ def test_missing_or_corrupted_referenced_media_refuses_migration_snapshot(
     tmp_path: Path,
 ) -> None:
     """A failed verification leaves source rows unchanged and no final archive."""
-    database, media_root, media = _known_main_database_with_media(tmp_path)
+    database, media_root, media = _v1_database_with_media(tmp_path)
     stored_path = media_root / "objects/aa/test-media"
     stored_path.unlink()
     with pytest.raises(RuntimeError, match="referenced profile media is missing"):
@@ -243,7 +243,7 @@ def test_restore_rejects_incorrect_migration_source_profile_before_live_changes(
             contents = stream.read()
             if member.name == "manifest.json":
                 manifest = json.loads(contents)
-                manifest["source_profile"] = "known_main_v0"
+                manifest["source_profile"] = "ready_v1"
                 contents = json.dumps(manifest, sort_keys=True).encode("utf-8")
                 member.size = len(contents)
             output.addfile(member, BytesIO(contents))

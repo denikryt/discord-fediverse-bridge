@@ -99,6 +99,7 @@ def _post_event(
                 "object": {
                     "type": "Page",
                     "id": f"https://lemmy.example/post/{suffix}",
+                    "attributedTo": actor_id,
                 },
             },
             "source_activity_id": f"https://lemmy.example/activities/create/post/{suffix}",

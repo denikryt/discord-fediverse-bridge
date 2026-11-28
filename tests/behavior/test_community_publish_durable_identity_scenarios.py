@@ -93,7 +93,7 @@ def setup_database(tmp_path, *, profile="nodebb", followed=True):
     """Prepare one accepted channel with a checked Follow generation and local Person."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     db = Database(f"sqlite:///{tmp_path / 'community-create.sqlite'}")
-    db.create_all()
+    db.migrate()
     db.users.create_user(
         discord_user_id="123", activitypub_username="alice",
         actor_url=f"{ORIGIN}/actors/users/alice",

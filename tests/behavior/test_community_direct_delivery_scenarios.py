@@ -111,7 +111,7 @@ async def test_legacy_follower_only_still_uses_follower_grant(tmp_path):
     # The existing personal-feed tests retain authoritative follower-only
     # coverage; this checkpoint explicitly records that it must stay separate.
     db = Database(f"sqlite:///{tmp_path / 'legacy.sqlite'}")
-    db.create_all()
+    db.migrate()
     assert not db.user_actor_deliveries.claim_due(limit=2, per_user_limit=2, stale_after_seconds=300)
 
 
@@ -249,13 +249,13 @@ async def test_stale_direct_send_stays_unknown_after_group_revocation(tmp_path):
         assert session.scalar(select(UserActorOutboundDelivery)).status == "unknown"
 
 
-def test_known_main_migration_preserves_existing_follower_delivery_fk_and_new_state(tmp_path):
+def test_v1_migration_preserves_existing_follower_delivery_fk_and_new_state(tmp_path):
     """A populated v0 delivery graph survives rebuilding the old SQLite CHECK."""
     import sqlite3
     from pathlib import Path
     from src.db.migrations import Stage4IdentityMigrationConfig
 
-    source = Path(__file__).resolve().parent.parent / "fixtures/database/known_main_v0_schema.sql"
+    source = Path(__file__).resolve().parents[2] / "src/db/schema_versions/v1.sql"
     db_file = tmp_path / "known-main-with-delivery.db"
     with sqlite3.connect(db_file) as conn:
         conn.executescript(source.read_text())

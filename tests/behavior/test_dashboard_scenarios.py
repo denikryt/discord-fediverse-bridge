@@ -13,12 +13,13 @@ from src.dashboard import DEFAULT_DASHBOARD_PAGE_TITLE
 from src.db import Database
 from src.http_api import create_http_app
 from src.local_communities.service import LocalCommunityService
+from src.project_version import APP_VERSION
 
 
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite repository for dashboard behavior tests."""
     database = Database(f"sqlite:///{tmp_path / 'dashboard.db'}")
-    database.create_all()
+    database.migrate()
     return database
 
 
@@ -78,7 +79,8 @@ def test_empty_dashboard_state_renders_open_federation(tmp_path: Path) -> None:
     payload = response.json()
     assert payload["instance"]["title"] == DEFAULT_DASHBOARD_PAGE_TITLE
     assert payload["instance"]["origin"] == "https://discrod-bridge.example.com"
-    assert payload["instance"]["version"] == "0.1.0"
+    # The public dashboard reports the same canonical version as the process.
+    assert payload["instance"]["version"] == APP_VERSION
     assert (
         payload["instance"]["bridgeActorUrl"]
         == "https://discrod-bridge.example.com/actors/services/bridge"
@@ -226,7 +228,7 @@ def test_healthcheck_exposes_project_version(tmp_path: Path) -> None:
     response = _client(database).get("/healthz")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "version": "0.1.0"}
+    assert response.json() == {"status": "ok", "version": APP_VERSION}
 
 
 def test_dashboard_html_loads_and_includes_credits(tmp_path: Path) -> None:

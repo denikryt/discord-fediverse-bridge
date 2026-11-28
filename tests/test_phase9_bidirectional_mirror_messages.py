@@ -22,6 +22,9 @@ Scenarios covered:
 from __future__ import annotations
 from support.runtime import build_test_policy_service
 
+from datetime import datetime, timezone
+from support.db import add_accepted_subscription
+from support.gateway import render_community_create, build_gateway_mock
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -47,15 +50,8 @@ COMMENT_AP_ID = f"https://{LEMMY_EXAMPLE_DOMAIN}/comment/1"
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite database for Phase 9 bidirectional tests."""
     database = Database(f"sqlite:///{tmp_path / 'phase9.db'}")
-    database.create_all()
-    database.remote_subscriptions.create_subscription(
-        discord_channel_id=102,
-        discord_guild_id=1,
-        lemmy_community_actor_id=COMMUNITY_ACTOR_URL,
-        lemmy_community_name="hackers",
-        lemmy_community_id=42,
-        status="accepted",
-    )
+    database.migrate()
+    add_accepted_subscription(database, channel_id=102)
     return database
 
 
@@ -68,7 +64,7 @@ def _community_runtime(
     """Build a real CommunityRuntime with a stub publish service."""
     publish_service = ContentPublishService(
         database=database,
-        fedify_gateway=AsyncMock(),
+        fedify_gateway=build_gateway_mock(),
         bridge_prefix="[bridge]",
         bridge_policy_service=build_test_policy_service(database),
     )
@@ -83,7 +79,7 @@ def _community_runtime(
 def _fake_runtime(*, gateway: AsyncMock | None = None) -> SimpleNamespace:
     """Build a minimal fake Runtime carrying a gateway and a noop bot."""
     if gateway is None:
-        gateway = AsyncMock()
+        gateway = build_gateway_mock()
 
     async def wait_until_bridge_ready() -> None:
         pass
@@ -140,6 +136,7 @@ def _fake_thread_with_message(
         edit=AsyncMock(),
         delete=AsyncMock(),
         reply=AsyncMock(),
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
     fake_thread = SimpleNamespace(
         id=thread_id,
@@ -167,16 +164,8 @@ def _setup_subscription(
     *,
     channel_id: int = 100,
 ) -> None:
-    """Create a subscription for the given channel."""
-    database.remote_subscriptions.create_subscription(
-        discord_channel_id=channel_id,
-        discord_guild_id=1,
-        lemmy_community_actor_id=COMMUNITY_ACTOR_URL,
-        lemmy_community_name="hackers",
-        lemmy_community_id=42,
-        community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-        status="accepted",
-    )
+    """Prepare a consistent accepted Group destination."""
+    add_accepted_subscription(database, channel_id=channel_id)
 
 
 def _setup_user(
@@ -321,7 +310,7 @@ async def test_source_thread_message_publishes_to_ap_and_mirrors(
     source_thread_id = 200
     mirror_thread_id = 500
     mirror_msg_id = 601
-    gateway = AsyncMock()
+    gateway = build_gateway_mock()
     gateway.publish_content = AsyncMock(
         return_value=SimpleNamespace(activity_id="activity-1", object_id=COMMENT_AP_ID)
     )
@@ -339,6 +328,7 @@ async def test_source_thread_message_publishes_to_ap_and_mirrors(
         content="Source message",
         reference=None,
         reply=AsyncMock(),
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
     fake_mirror_msg = SimpleNamespace(
         id=mirror_msg_id, edit=AsyncMock(), delete=AsyncMock()
@@ -367,7 +357,7 @@ async def test_source_thread_message_publishes_to_ap_and_mirrors(
     await community_runtime.handle_discord_message(fake_source_msg)
 
     # AP publish must be called once
-    assert gateway.publish_content.await_count >= 1
+    assert gateway.render_community_create.await_count >= 1
 
     # Mirror thread send must be called (fanout)
     assert fake_mirror_thread.send.await_count >= 1
@@ -385,7 +375,7 @@ async def test_mirror_thread_message_publishes_to_ap_and_fanout(tmp_path: Path) 
     mirror_thread_id = 500
     source_thread_id = 200
     mirror_msg_id = 601
-    gateway = AsyncMock()
+    gateway = build_gateway_mock()
     gateway.publish_content = AsyncMock(
         return_value=SimpleNamespace(activity_id="activity-1", object_id=COMMENT_AP_ID)
     )
@@ -403,6 +393,7 @@ async def test_mirror_thread_message_publishes_to_ap_and_fanout(tmp_path: Path) 
         content="Mirror message",
         reference=None,
         reply=AsyncMock(),
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
     fake_source_msg = SimpleNamespace(id=999, edit=AsyncMock(), delete=AsyncMock())
     fake_source_thread = SimpleNamespace(
@@ -429,7 +420,7 @@ async def test_mirror_thread_message_publishes_to_ap_and_fanout(tmp_path: Path) 
     await community_runtime.handle_discord_message(fake_mirror_msg)
 
     # AP publish must be called once
-    assert gateway.publish_content.await_count >= 1
+    assert gateway.render_community_create.await_count >= 1
 
     # Source thread send must be called (fanout)
     assert fake_source_thread.send.await_count >= 1
@@ -445,7 +436,7 @@ async def test_mirror_thread_message_fans_out_to_all_other_mirrors(
     mirror1_thread_id = 500
     mirror2_thread_id = 600
     mirror_msg_id = 601
-    gateway = AsyncMock()
+    gateway = build_gateway_mock()
     gateway.publish_content = AsyncMock(
         return_value=SimpleNamespace(activity_id="activity-1", object_id=COMMENT_AP_ID)
     )
@@ -463,6 +454,7 @@ async def test_mirror_thread_message_fans_out_to_all_other_mirrors(
         content="Mirror message",
         reference=None,
         reply=AsyncMock(),
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
 
     fake_source_msg = SimpleNamespace(id=999, edit=AsyncMock(), delete=AsyncMock())
@@ -535,7 +527,7 @@ async def test_reply_to_message_in_mirror_thread_resolves_reference(
     source_msg_id = 401
     mirror_msg_id = 601
     reply_msg_id = 602
-    gateway = AsyncMock()
+    gateway = build_gateway_mock()
     gateway.publish_content = AsyncMock(
         return_value=SimpleNamespace(
             activity_id="activity-1", object_id="comment-reply-1"
@@ -570,6 +562,7 @@ async def test_reply_to_message_in_mirror_thread_resolves_reference(
         content="Reply to message",
         reference=SimpleNamespace(message_id=mirror_msg_id),
         reply=AsyncMock(),
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
 
     fake_source_thread = _fake_thread_with_message(
@@ -587,7 +580,7 @@ async def test_reply_to_message_in_mirror_thread_resolves_reference(
     await community_runtime.handle_discord_message(fake_reply_msg)
 
     # AP publish must be called with correct parent reference
-    assert gateway.publish_content.await_count >= 1
+    assert gateway.render_community_create.await_count >= 1
 
 
 # ---------------------------------------------------------------------------
@@ -604,7 +597,7 @@ async def test_reply_to_mirror_starter_is_treated_as_root_reply(tmp_path: Path) 
     source_starter_msg_id = 300
     mirror_starter_msg_id = 600
     reply_msg_id = 602
-    gateway = AsyncMock()
+    gateway = build_gateway_mock()
     gateway.publish_content = AsyncMock(
         return_value=SimpleNamespace(activity_id="activity-1", object_id="comment-1")
     )
@@ -631,6 +624,7 @@ async def test_reply_to_mirror_starter_is_treated_as_root_reply(tmp_path: Path) 
         content="Reply to starter",
         reference=SimpleNamespace(message_id=mirror_starter_msg_id),
         reply=AsyncMock(),
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
 
     fake_source_thread = _fake_thread_with_message(
@@ -648,7 +642,7 @@ async def test_reply_to_mirror_starter_is_treated_as_root_reply(tmp_path: Path) 
     await community_runtime.handle_discord_message(fake_reply_msg)
 
     # AP publish should target post_ap_id, not a comment
-    assert gateway.publish_content.await_count >= 1
+    assert gateway.render_community_create.await_count >= 1
     call_args = gateway.publish_content.call_args
     if call_args:
         # in_reply_to_object_id should be the post, not a comment
@@ -689,7 +683,7 @@ async def test_mirror_message_does_not_loop_back_via_fanout(tmp_path: Path) -> N
     source_thread_id = 200
     mirror_thread_id = 500
     mirror_msg_id = 601
-    gateway = AsyncMock()
+    gateway = build_gateway_mock()
     gateway.publish_content = AsyncMock(
         return_value=SimpleNamespace(activity_id="activity-1", object_id=COMMENT_AP_ID)
     )
@@ -713,6 +707,7 @@ async def test_mirror_message_does_not_loop_back_via_fanout(tmp_path: Path) -> N
         content="Mirror message",
         reference=None,
         reply=AsyncMock(),
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
 
     fake_source_thread = _fake_thread_with_message(
@@ -748,7 +743,7 @@ async def test_mirror_message_dedup_on_reconnect(tmp_path: Path) -> None:
     source_thread_id = 200
     mirror_thread_id = 500
     mirror_msg_id = 601
-    gateway = AsyncMock()
+    gateway = build_gateway_mock()
     gateway.publish_content = AsyncMock(
         return_value=SimpleNamespace(activity_id="activity-1", object_id=COMMENT_AP_ID)
     )
@@ -772,6 +767,7 @@ async def test_mirror_message_dedup_on_reconnect(tmp_path: Path) -> None:
         content="Mirror message",
         reference=None,
         reply=AsyncMock(),
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
 
     fake_source_thread = _fake_thread_with_message(
@@ -788,12 +784,12 @@ async def test_mirror_message_dedup_on_reconnect(tmp_path: Path) -> None:
     # Process message first time
     await community_runtime.handle_discord_message(fake_mirror_msg)
     # Reset mock and process same message again (reconnect)
-    gateway.publish_content.reset_mock()
+    gateway.render_community_create.reset_mock()
 
     await community_runtime.handle_discord_message(fake_mirror_msg)
-    second_publish_count = gateway.publish_content.await_count
+    second_publish_count = gateway.render_community_create.await_count
 
     # Second processing should be deduplicated (no AP publish on reconnect)
     # The dedup is via get_message_group_by_source_message check
     # If message_group already exists, publish_content should not be called
-    assert second_publish_count == 0 or gateway.publish_content.await_count == 0
+    assert second_publish_count == 0 or gateway.render_community_create.await_count == 0

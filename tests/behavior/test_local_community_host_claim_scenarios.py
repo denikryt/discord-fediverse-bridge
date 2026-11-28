@@ -23,7 +23,7 @@ SERVICE = "https://remote.example/actors/services/main"
 def _setup(tmp_path):
     """Persist two independent accepted Groups for one remote subscriber."""
     db = Database(f"sqlite:///{tmp_path / 'cp21.sqlite'}")
-    db.create_all()
+    db.migrate()
     communities = []
     for n, group in enumerate((GROUP_A, GROUP_B), start=1):
         community = db.local_communities.create_local_community(

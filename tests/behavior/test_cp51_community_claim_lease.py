@@ -53,7 +53,7 @@ class _History:
 def _world(path: Path):
     """Create a verified remote root with one accepted Discord target."""
     db = Database(f'sqlite:///{path}')
-    db.create_all()
+    db.migrate()
     db.remote_subscriptions.create_subscription(
         discord_channel_id=10, lemmy_community_actor_id=GROUP,
         lemmy_community_name='Test Group', lemmy_community_id=None, status='accepted')

@@ -29,7 +29,7 @@ OBJECT = f"{ORIGIN}/actors/users/alice/objects/posts/7"
 def _db(tmp_path):
     """Create a real tenant and one accepted remote Bridge Service subscriber."""
     db = Database(f"sqlite:///{tmp_path / 'cp20.db'}")
-    db.create_all()
+    db.migrate()
     community = db.local_communities.create_local_community(
         discord_guild_id=10, discord_forum_channel_id=11,
         slug="forum", display_name="Forum", summary=None,

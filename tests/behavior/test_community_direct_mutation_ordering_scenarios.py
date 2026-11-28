@@ -42,7 +42,7 @@ RECIPIENT = {
 def _published_group(tmp_path):
     """Create the exact committed Discord-originated Create/Follow graph."""
     db = Database(f"sqlite:///{tmp_path / 'direct-mutation.sqlite'}")
-    db.create_all()
+    db.migrate()
     db.users.create_user(
         discord_user_id="10", activitypub_username="alice", actor_url=ACTOR,
         inbox_url=f"{ACTOR}/inbox", outbox_url=f"{ACTOR}/outbox",

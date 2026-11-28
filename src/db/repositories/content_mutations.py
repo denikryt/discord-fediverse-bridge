@@ -323,6 +323,17 @@ class ContentMutationRepository(BaseRepository):
             )
         request["operationId"] = operation_id
         request["activityId"] = activity_id
+        # A terminal pre-send rejection still owns its stable operation ID.
+        # Repeated Discord edits must reuse that evidence instead of inserting
+        # another row or bypassing the original retry/terminal decision.
+        serialized_request = json.dumps(request, separators=(",", ":"), sort_keys=True)
+        previous = session.scalar(select(UserActorContentMutation).where(
+            UserActorContentMutation.activity_id == activity_id,
+        ))
+        if previous is not None:
+            if previous.request_json != serialized_request:
+                raise ValueError("mutation identity conflicts with its original request")
+            return previous.id
         mutation = UserActorContentMutation(
             published_object_id=published.id,
             user_id=user.id,
@@ -331,7 +342,7 @@ class ContentMutationRepository(BaseRepository):
             next_revision=next_revision,
             operation_id=operation_id,
             activity_id=activity_id,
-            request_json=json.dumps(request, separators=(",", ":"), sort_keys=True),
+            request_json=serialized_request,
             request_fingerprint=published.desired_fingerprint
             or hashlib.sha256(
                 json.dumps(request, separators=(",", ":"), sort_keys=True).encode()

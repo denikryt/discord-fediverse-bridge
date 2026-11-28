@@ -59,7 +59,8 @@ async def test_phase2_single_subscription_no_mirror_created(tmp_path: Path) -> N
     )
     mirror_deliveries = [d for d in deliveries if d.role == "mirror"]
 
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted is True
     # CommunityThreadGroup must exist with the source thread id.
     assert thread_group is not None
     assert thread_group.source_thread_id == 200
@@ -71,7 +72,8 @@ async def test_phase2_single_subscription_no_mirror_created(tmp_path: Path) -> N
     # No mirror rows — only one subscription exists.
     assert len(mirror_deliveries) == 0
     # Gateway must have been called exactly once (one AP publish per thread create).
-    gateway.publish_content.assert_awaited_once()
+    gateway.render_community_create.assert_awaited_once()
+    gateway.publish_content.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -125,7 +127,8 @@ async def test_phase2_two_subscriptions_mirror_thread_created_in_sibling(
     source_deliveries = [d for d in deliveries if d.role == "source"]
     mirror_deliveries = [d for d in deliveries if d.role == "mirror"]
 
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted is True
     assert thread_group is not None
     # Source delivery for channel 100 / thread 200.
     assert len(source_deliveries) == 1
@@ -139,7 +142,8 @@ async def test_phase2_two_subscriptions_mirror_thread_created_in_sibling(
     # forum_channel.create_thread was called once (for channel 101 only).
     fake_forum_channel.create_thread.assert_awaited_once()
     # Gateway called exactly once for AP publish.
-    gateway.publish_content.assert_awaited_once()
+    gateway.render_community_create.assert_awaited_once()
+    gateway.publish_content.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -235,11 +239,13 @@ async def test_phase2_mirror_failure_does_not_block_source_publish(
     mirror_deliveries = [d for d in deliveries if d.role == "mirror"]
 
     # AP publish succeeded despite mirror failure.
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted is True
     assert thread_group is not None
     # Source delivery must exist — the mirror failure must not roll back the source.
     assert len(source_deliveries) == 1
     assert source_deliveries[0].discord_channel_id == 100
     # No mirror delivery — the sibling channel raised an error.
     assert len(mirror_deliveries) == 0
-    gateway.publish_content.assert_awaited_once()
+    gateway.render_community_create.assert_awaited_once()
+    gateway.publish_content.assert_not_awaited()

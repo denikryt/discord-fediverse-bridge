@@ -9,6 +9,9 @@ Only outer boundaries are mocked: FedifyGatewayClient and Discord SDK calls.
 from __future__ import annotations
 from support.runtime import build_test_policy_service
 
+from datetime import datetime, timezone
+from support.gateway import render_community_create
+from support.db import add_accepted_subscription
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -42,6 +45,7 @@ async def test_community_runtime_thread_create_publishes_and_persists(
         f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/activities/create/posts/1"
     )
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     fedify_gateway.publish_content.return_value = PublishContentResult(
         activity_id=post_activity_url,
         object_id=post_object_url,
@@ -54,6 +58,8 @@ async def test_community_runtime_thread_create_publishes_and_persists(
     result = await runtime.handle_discord_thread_create(
         thread=thread, starter_message=starter_message
     )
+    post_activity_url = result.activity_id
+    post_object_url = result.object_id
 
     mapping = database.message_mappings.get_message_mapping_by_discord_message_id(
         starter_message.id
@@ -67,7 +73,8 @@ async def test_community_runtime_thread_create_publishes_and_persists(
         thread.id
     )
 
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted
     # CommunityThreadGroup must exist with the AP object id for reply resolution.
     assert thread_group is not None
     assert thread_group.ap_object_id == post_object_url
@@ -79,7 +86,7 @@ async def test_community_runtime_thread_create_publishes_and_persists(
     assert stored_object.kind == "post"
     assert stored_object.in_reply_to_object_id is None
     # Boundary: gateway was called exactly once (one AP publish per thread create).
-    fedify_gateway.publish_content.assert_awaited_once()
+    fedify_gateway.render_community_create.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -119,6 +126,7 @@ async def test_community_runtime_thread_message_publishes_as_comment(
         role="source",
     )
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     fedify_gateway.publish_content.return_value = PublishContentResult(
         activity_id=comment_activity_url,
         object_id=comment_object_url,
@@ -130,6 +138,8 @@ async def test_community_runtime_thread_message_publishes_as_comment(
     )
 
     result = await runtime.handle_discord_message(message=message)
+    comment_activity_url = result.activity_id
+    comment_object_url = result.object_id
 
     mapping = database.message_mappings.get_message_mapping_by_discord_message_id(
         message.id
@@ -143,7 +153,8 @@ async def test_community_runtime_thread_message_publishes_as_comment(
         message.id
     )
 
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted
     # CommunityMessageGroup must exist for reply chain resolution.
     assert message_group is not None
     assert message_group.ap_object_id == comment_object_url
@@ -154,7 +165,7 @@ async def test_community_runtime_thread_message_publishes_as_comment(
     assert stored_object is not None
     assert stored_object.kind == "comment"
     assert stored_object.in_reply_to_object_id == post_object_url
-    fedify_gateway.publish_content.assert_awaited_once()
+    fedify_gateway.render_community_create.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -186,6 +197,7 @@ async def test_community_runtime_inbound_post_creates_discord_thread(
         fetch_forum_channel=AsyncMock(return_value=fake_forum_channel),
     )
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     community_rt = build_community_runtime(
         database, fedify_gateway=fedify_gateway, bot=fake_bot
     )
@@ -250,6 +262,7 @@ async def test_community_runtime_inbound_comment_creates_discord_message(
         get_thread_by_id=AsyncMock(return_value=fake_thread),
     )
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     community_rt = build_community_runtime(
         database, fedify_gateway=fedify_gateway, bot=fake_bot
     )

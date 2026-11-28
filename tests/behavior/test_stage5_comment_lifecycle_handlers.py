@@ -30,10 +30,14 @@ from support.db import (
 )
 from support.discord import build_starter_message, build_thread, build_thread_message
 from support.runtime import build_test_policy_service
+from support.gateway import render_community_create, canonical_mutation_render
 
 
 class _MutationGateway:
+    """Record external gateway effects while rendering canonical mutation responses."""
     def __init__(self, create_results: list[object], actor_url: str) -> None:
+        """Configure deterministic Create results and track later owner mutations."""
+        self.render_community_create = AsyncMock(side_effect=render_community_create)
         self.publish_content = AsyncMock()
         self.publish_local_community_content = AsyncMock(side_effect=create_results)
         if create_results:
@@ -43,8 +47,9 @@ class _MutationGateway:
         self.delete_requests: list[object] = []
 
     async def update_content(self, request):
+        """Render an owner Update with the original Group audience and parent."""
         self.update_requests.append(request)
-        return CanonicalMutationResult(
+        return canonical_mutation_render(request, CanonicalMutationResult(
             activity_id=request.activity_id,
             object_id=request.ap_object_id,
             activity_json={
@@ -62,11 +67,12 @@ class _MutationGateway:
                     "content": request.body_markdown,
                 },
             },
-        )
+        ))
 
     async def delete_content(self, request):
+        """Render a Delete for the exact canonical object and recipient."""
         self.delete_requests.append(request)
-        return CanonicalMutationResult(
+        return canonical_mutation_render(request, CanonicalMutationResult(
             activity_id=request.activity_id,
             object_id=request.ap_object_id,
             activity_json={
@@ -77,13 +83,16 @@ class _MutationGateway:
                 "cc": [f"{self.actor_url}/followers"],
                 "object": request.ap_object_id,
             },
-        )
+        ))
 
-    async def send_user_actor_deliveries(self, **_kwargs):
-        return []
+    async def send_user_actor_deliveries(self, **kwargs):
+        """Confirm the fake transport accepted each reserved endpoint send."""
+        from src.fedify_gateway_client import UserActorDeliveryOutcome
+        return [UserActorDeliveryOutcome(row['deliveryId'], True) for row in kwargs['deliveries']]
 
 
 def _follow(database, user_id: int) -> None:
+    """Prepare an accepted remote follower for observable outbound fanout."""
     with database.immediate_session() as session:
         database.user_actor_followers.create_or_refresh(
             session,
@@ -96,6 +105,7 @@ def _follow(database, user_id: int) -> None:
 
 
 def _runtime_namespace(policy, service):
+    """Expose real policy and worker services to Discord mutation handlers."""
     return SimpleNamespace(
         bridge_policy_service=policy,
         user_actor_delivery_service=service,
@@ -157,7 +167,9 @@ async def test_remote_comment_create_update_delete_uses_real_runtime_and_one_can
     created = await community_runtime.handle_discord_message(
         build_thread_message(message_id=301, reference_message_id=None)
     )
-    assert created.status == "published"
+    assert created.status == "queued"
+    await service.drain_deliveries()
+    canonical_create = (await render_community_create(gateway.render_community_create.await_args.args[0])).activity_json
     await community_runtime.handle_discord_message_edit(
         message_id=301,
         new_content="edited remote comment",
@@ -165,10 +177,12 @@ async def test_remote_comment_create_update_delete_uses_real_runtime_and_one_can
         runtime=_runtime_namespace(policy, service),
         edited_timestamp=datetime(2026, 6, 16, 12, 0, tzinfo=timezone.utc),
     )
+    await service.drain_mutations()
     await community_runtime.handle_discord_message_delete(
         message_id=301, runtime=_runtime_namespace(policy, service)
     )
 
+    await service.drain_mutations()
     with database.session() as session:
         published = session.scalar(
             select(PublishedActivityObject).where(

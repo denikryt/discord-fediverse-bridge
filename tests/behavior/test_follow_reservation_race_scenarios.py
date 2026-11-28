@@ -19,7 +19,7 @@ from src.models import BridgeActorFollow, ChannelCommunitySubscription
 
 _GROUP = "https://nodebb.example/category/42"
 _INBOX = "https://nodebb.example/category/42/inbox"
-_FOLLOW = "https://bridge.example/activities/follows/first"
+_FOLLOW = "https://bridge.example/actors/services/bridge/activities/follows/first"
 
 
 def _reserve(db: Database, channel: int, *, profile: str = "nodebb") -> tuple[int, bool]:
@@ -172,7 +172,7 @@ def test_proven_threadiverse_implicit_accept_but_nodebb_never_implicit(tmp_path:
                 session,
                 community_actor_id="https://lemmy.example/c/science",
                 community_inbox_url="https://lemmy.example/inbox",
-                follow_activity_id="https://bridge.example/activities/follow/lemmy",
+                follow_activity_id="https://bridge.example/actors/services/bridge/activities/follow/lemmy",
                 remote_software_profile="threadiverse",
                 discord_channel_id=11,
                 discord_guild_id=5,

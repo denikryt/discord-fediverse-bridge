@@ -8,6 +8,10 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select
 
+from support.publications import create_remote_publication
+from support.db import add_accepted_subscription
+from support.gateway import render_community_create, canonical_mutation_render
+from datetime import datetime, timezone
 from src.content_publish_service import ContentPublishService
 from src.db import Database
 from src.fedify_gateway_client import PublishContentResult
@@ -40,7 +44,7 @@ async def test_remote_publish_commits_exact_canonical_create_and_shared_inbox_on
 ) -> None:
     """One Discord post keeps community delivery and adds one deduplicated follower source."""
     database = Database(f"sqlite:///{tmp_path / 'bridge.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -69,6 +73,7 @@ async def test_remote_publish_commits_exact_canonical_create_and_shared_inbox_on
         "object": {"id": "https://bridge.example/posts/1", "type": "Page"},
     }
     gateway = AsyncMock()
+    gateway.render_community_create.side_effect = render_community_create
     gateway.publish_content.return_value = PublishContentResult(
         activity_id=canonical["id"],
         object_id=canonical["object"]["id"],
@@ -84,7 +89,8 @@ async def test_remote_publish_commits_exact_canonical_create_and_shared_inbox_on
         delivery_worker=wake,
     )
     author = SimpleNamespace(id=1, display_name="Alice", name="Alice")
-    message = SimpleNamespace(id=11, author=author, content="hello", reply=AsyncMock())
+    add_accepted_subscription(database, channel_id=33, community_actor_url="https://remote.example/c/group")
+    message = SimpleNamespace(id=11, created_at=datetime(2026, 1, 1, tzinfo=timezone.utc), author=author, content="hello", reply=AsyncMock())
     thread = SimpleNamespace(id=22, parent_id=33, name="Topic")
 
     result = await service.publish_post_to_community(
@@ -94,20 +100,20 @@ async def test_remote_publish_commits_exact_canonical_create_and_shared_inbox_on
         publish_call=gateway.publish_content,
     )
 
-    assert result.status == "published"
+    assert result.status == "queued"
     assert wake.count == 1
     with database.session() as session:
         source = session.scalar(select(UserActorOutboundSource))
         deliveries = list(session.scalars(select(UserActorOutboundDelivery)))
         assert source.source_kind == "content_create"
-        assert source.activity_id == canonical["id"]
-        assert (
-            source.activity_json
-            == '{"actor":"https://bridge.example/actors/users/alice","id":"https://bridge.example/actors/users/alice/activities/create/posts/1","object":{"id":"https://bridge.example/posts/1","type":"Page"},"type":"Create"}'
-        )
-        assert [row.target_endpoint_url for row in deliveries] == [
-            "https://remote.example/inbox"
+        assert source.activity_id == result.activity_id
+        import json
+        assert json.loads(source.activity_json)['object']['id'] == result.object_id
+        assert json.loads(source.activity_json)['object']['source']['content'] == 'hello'
+        assert sorted(row.target_endpoint_url for row in deliveries) == [
+            "https://remote.example/c/group/inbox", "https://remote.example/inbox",
         ]
+
 
 
 @pytest.mark.asyncio
@@ -120,7 +126,7 @@ async def test_update_is_reserved_once_and_duplicate_discord_edit_is_noop(
     from src.models import PublishedActivityObject, UserActorContentMutation
 
     database = Database(f"sqlite:///{tmp_path / 'bridge.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -132,7 +138,7 @@ async def test_update_is_reserved_once_and_duplicate_discord_edit_is_noop(
         public_key_pem="public",
         private_key_pem="private",
     )
-    database.activitypub_objects.create_published_activity_object(
+    create_remote_publication(database,
         actor_username=user.activitypub_username,
         actor_url=user.actor_url,
         community_actor_url="https://remote.example/c/group",
@@ -152,7 +158,7 @@ async def test_update_is_reserved_once_and_duplicate_discord_edit_is_noop(
 
         async def update_content(self, request):
             self.calls += 1
-            return CanonicalMutationResult(
+            return canonical_mutation_render(request, CanonicalMutationResult(
                 activity_id=request.activity_id,
                 object_id=request.ap_object_id,
                 activity_json={
@@ -164,7 +170,7 @@ async def test_update_is_reserved_once_and_duplicate_discord_edit_is_noop(
                         "content": request.body_markdown,
                     },
                 },
-            )
+            ))
 
         async def delete_content(self, request):
             raise AssertionError("delete not expected")
@@ -220,7 +226,7 @@ async def test_delete_waits_for_ambiguous_update_then_commits_terminal_revision(
     from src.models import PublishedActivityObject, UserActorContentMutation
 
     database = Database(f"sqlite:///{tmp_path / 'bridge.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -232,7 +238,7 @@ async def test_delete_waits_for_ambiguous_update_then_commits_terminal_revision(
         public_key_pem="public",
         private_key_pem="private",
     )
-    database.activitypub_objects.create_published_activity_object(
+    create_remote_publication(database,
         actor_username=user.activitypub_username,
         actor_url=user.actor_url,
         community_actor_url="https://remote.example/c/group",
@@ -255,7 +261,7 @@ async def test_delete_waits_for_ambiguous_update_then_commits_terminal_revision(
             self.update_attempts += 1
             if self.update_attempts == 1:
                 raise RuntimeError("ambiguous timeout")
-            return CanonicalMutationResult(
+            return canonical_mutation_render(request, CanonicalMutationResult(
                 request.activity_id,
                 request.ap_object_id,
                 {
@@ -264,11 +270,11 @@ async def test_delete_waits_for_ambiguous_update_then_commits_terminal_revision(
                     "actor": user.actor_url,
                     "object": request.ap_object_id,
                 },
-            )
+            ))
 
         async def delete_content(self, request):
             self.delete_attempts += 1
-            return CanonicalMutationResult(
+            return canonical_mutation_render(request, CanonicalMutationResult(
                 request.activity_id,
                 request.ap_object_id,
                 {
@@ -277,7 +283,7 @@ async def test_delete_waits_for_ambiguous_update_then_commits_terminal_revision(
                     "actor": user.actor_url,
                     "object": request.ap_object_id,
                 },
-            )
+            ))
 
         async def send_user_actor_deliveries(self, **_kwargs):
             return []
@@ -325,7 +331,7 @@ async def test_python_reservation_uses_gateway_user_activity_namespace(
     from src.models import UserActorContentMutation
 
     database = Database(f"sqlite:///{tmp_path / 'bridge.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -337,7 +343,7 @@ async def test_python_reservation_uses_gateway_user_activity_namespace(
         public_key_pem="public",
         private_key_pem="private",
     )
-    database.activitypub_objects.create_published_activity_object(
+    create_remote_publication(database,
         actor_username="alice",
         actor_url=user.actor_url,
         community_actor_url="https://remote.example/c/group",
@@ -357,7 +363,7 @@ async def test_python_reservation_uses_gateway_user_activity_namespace(
         edited_timestamp=datetime(2026, 6, 16, 10, 0, tzinfo=timezone.utc),
     )
     database.content_mutations.reserve_next(
-        object_id="https://bridge.example/posts/1", target_inbox_urls=[]
+        object_id="https://bridge.example/posts/1", target_inbox_urls=None
     )
     with database.session() as session:
         mutation = session.scalar(select(UserActorContentMutation))
@@ -373,7 +379,7 @@ async def test_pre_send_invalid_update_does_not_block_later_delete(tmp_path) -> 
     from src.models import PublishedActivityObject, UserActorContentMutation
 
     database = Database(f"sqlite:///{tmp_path / 'bridge.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -385,7 +391,7 @@ async def test_pre_send_invalid_update_does_not_block_later_delete(tmp_path) -> 
         public_key_pem="public",
         private_key_pem="private",
     )
-    database.activitypub_objects.create_published_activity_object(
+    create_remote_publication(database,
         actor_username="alice",
         actor_url=user.actor_url,
         community_actor_url="https://remote.example/c/group",
@@ -404,7 +410,7 @@ async def test_pre_send_invalid_update_does_not_block_later_delete(tmp_path) -> 
             raise AssertionError("pre-send validation must stop update")
 
         async def delete_content(self, request):
-            return CanonicalMutationResult(
+            return canonical_mutation_render(request, CanonicalMutationResult(
                 request.activity_id,
                 request.ap_object_id,
                 {
@@ -413,7 +419,7 @@ async def test_pre_send_invalid_update_does_not_block_later_delete(tmp_path) -> 
                     "actor": user.actor_url,
                     "object": request.ap_object_id,
                 },
-            )
+            ))
 
         async def send_user_actor_deliveries(self, **kwargs):
             return []
@@ -453,7 +459,7 @@ async def test_durable_partial_edit_reconciles_after_restart(tmp_path) -> None:
     from src.models import PublishedActivityObject
 
     database = Database(f"sqlite:///{tmp_path / 'bridge.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -465,7 +471,7 @@ async def test_durable_partial_edit_reconciles_after_restart(tmp_path) -> None:
         public_key_pem="public",
         private_key_pem="private",
     )
-    database.activitypub_objects.create_published_activity_object(
+    create_remote_publication(database,
         actor_username="alice",
         actor_url=user.actor_url,
         community_actor_url="https://remote.example/c/group",
@@ -494,7 +500,7 @@ async def test_durable_partial_edit_reconciles_after_restart(tmp_path) -> None:
 
         async def update_content(self, request):
             self.calls += 1
-            return CanonicalMutationResult(
+            return canonical_mutation_render(request, CanonicalMutationResult(
                 request.activity_id,
                 request.ap_object_id,
                 {
@@ -503,7 +509,7 @@ async def test_durable_partial_edit_reconciles_after_restart(tmp_path) -> None:
                     "actor": user.actor_url,
                     "object": request.ap_object_id,
                 },
-            )
+            ))
 
         async def delete_content(self, request):
             raise AssertionError
@@ -538,7 +544,7 @@ async def test_reconciliation_conflict_converges_to_authoritative_fetch(
     )
 
     database = Database(f"sqlite:///{tmp_path / 'bridge.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -550,7 +556,7 @@ async def test_reconciliation_conflict_converges_to_authoritative_fetch(
         public_key_pem="public",
         private_key_pem="private",
     )
-    database.activitypub_objects.create_published_activity_object(
+    create_remote_publication(database,
         actor_username="alice",
         actor_url=user.actor_url,
         community_actor_url="https://remote.example/c/group",
@@ -586,7 +592,7 @@ async def test_reconciliation_conflict_converges_to_authoritative_fetch(
 
         async def update_content(self, request):
             self.calls += 1
-            return CanonicalMutationResult(
+            return canonical_mutation_render(request, CanonicalMutationResult(
                 request.activity_id,
                 request.ap_object_id,
                 {
@@ -595,7 +601,7 @@ async def test_reconciliation_conflict_converges_to_authoritative_fetch(
                     "actor": user.actor_url,
                     "object": request.ap_object_id,
                 },
-            )
+            ))
 
         async def delete_content(self, request):
             raise AssertionError
@@ -613,7 +619,7 @@ async def test_reconciliation_conflict_converges_to_authoritative_fetch(
     with database.session() as session:
         published = session.scalar(select(PublishedActivityObject))
         mutations = list(session.scalars(select(UserActorContentMutation)))
-        sources = list(session.scalars(select(UserActorOutboundSource)))
+        sources = list(session.scalars(select(UserActorOutboundSource).where(UserActorOutboundSource.source_kind != "content_create")))
         assert published.body_markdown == "second"
         assert published.discord_reconciliation_needed is False
         assert published.content_revision == 2
@@ -632,7 +638,7 @@ async def test_authoritative_reconciliation_does_not_overwrite_newer_update_or_d
     from src.models import PublishedActivityObject, UserActorContentMutation
 
     database = Database(f"sqlite:///{tmp_path / 'bridge.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -644,7 +650,7 @@ async def test_authoritative_reconciliation_does_not_overwrite_newer_update_or_d
         public_key_pem="public",
         private_key_pem="private",
     )
-    database.activitypub_objects.create_published_activity_object(
+    create_remote_publication(database,
         actor_username="alice",
         actor_url=user.actor_url,
         community_actor_url="https://remote.example/c/group",
@@ -725,7 +731,7 @@ async def test_local_community_reconciliation_preserves_policy_filtered_targets(
     from src.models import UserActorContentMutation
 
     database = Database(f"sqlite:///{tmp_path / 'bridge.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -759,7 +765,7 @@ async def test_local_community_reconciliation_preserves_policy_filtered_targets(
             remote_inbox_url=inbox,
             follow_activity_id=f"https://remote.example/follows/{index}",
         )
-    database.activitypub_objects.create_published_activity_object(
+    create_remote_publication(database,
         actor_username="alice",
         actor_url=user.actor_url,
         community_actor_url=community.actor_url,
@@ -805,7 +811,7 @@ def _content_delivery_lifecycle(tmp_path):
     from src.models import PublishedActivityObject, UserActorFollower
 
     database = Database(f"sqlite:///{tmp_path / 'ordering.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -993,7 +999,7 @@ async def test_worker_cancellation_after_dispatch_keeps_same_reservation_recover
     from src.models import UserActorContentMutation
 
     database = Database(f"sqlite:///{tmp_path / 'cancel.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -1005,7 +1011,7 @@ async def test_worker_cancellation_after_dispatch_keeps_same_reservation_recover
         public_key_pem="public",
         private_key_pem="private",
     )
-    database.activitypub_objects.create_published_activity_object(
+    create_remote_publication(database,
         actor_username="alice",
         actor_url=user.actor_url,
         community_actor_url="https://remote.example/c/group",
@@ -1037,7 +1043,7 @@ async def test_worker_cancellation_after_dispatch_keeps_same_reservation_recover
         == "accepted"
     )
     database.content_mutations.reserve_next(
-        object_id="https://bridge.example/posts/1", target_inbox_urls=[]
+        object_id="https://bridge.example/posts/1", target_inbox_urls=None
     )
     with pytest.raises(asyncio.CancelledError):
         await service.drain_mutations()
@@ -1125,7 +1131,7 @@ async def test_canonical_ready_reservation_commits_after_restart_without_gateway
     from src.models import PublishedActivityObject, UserActorContentMutation
 
     database = Database(f"sqlite:///{tmp_path / 'canonical-ready.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -1137,7 +1143,7 @@ async def test_canonical_ready_reservation_commits_after_restart_without_gateway
         public_key_pem="public",
         private_key_pem="private",
     )
-    database.activitypub_objects.create_published_activity_object(
+    create_remote_publication(database,
         actor_username="alice",
         actor_url=user.actor_url,
         community_actor_url="https://remote.example/c/group",
@@ -1160,7 +1166,7 @@ async def test_canonical_ready_reservation_commits_after_restart_without_gateway
         == "accepted"
     )
     database.content_mutations.reserve_next(
-        object_id="https://bridge.example/posts/1", target_inbox_urls=[]
+        object_id="https://bridge.example/posts/1", target_inbox_urls=None
     )
     claim = database.content_mutations.claim_due(limit=1, stale_after_seconds=300)[0]
     assert database.content_mutations.mark_send_possible(
@@ -1211,7 +1217,7 @@ async def test_post_commit_restart_re_evaluates_newer_desired_delete(tmp_path) -
     from src.models import PublishedActivityObject, UserActorContentMutation
 
     database = Database(f"sqlite:///{tmp_path / 'post-commit.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -1223,7 +1229,7 @@ async def test_post_commit_restart_re_evaluates_newer_desired_delete(tmp_path) -
         public_key_pem="public",
         private_key_pem="private",
     )
-    database.activitypub_objects.create_published_activity_object(
+    create_remote_publication(database,
         actor_username="alice",
         actor_url=user.actor_url,
         community_actor_url="https://remote.example/c/group",
@@ -1246,7 +1252,7 @@ async def test_post_commit_restart_re_evaluates_newer_desired_delete(tmp_path) -
         == "accepted"
     )
     database.content_mutations.reserve_next(
-        object_id="https://bridge.example/posts/1", target_inbox_urls=[]
+        object_id="https://bridge.example/posts/1", target_inbox_urls=None
     )
     assert (
         database.content_mutations.record_desired_delete(
@@ -1261,7 +1267,7 @@ async def test_post_commit_restart_re_evaluates_newer_desired_delete(tmp_path) -
 
         async def update_content(self, request):
             self.update_calls += 1
-            return CanonicalMutationResult(
+            return canonical_mutation_render(request, CanonicalMutationResult(
                 request.activity_id,
                 request.ap_object_id,
                 {
@@ -1270,11 +1276,11 @@ async def test_post_commit_restart_re_evaluates_newer_desired_delete(tmp_path) -
                     "actor": user.actor_url,
                     "object": request.ap_object_id,
                 },
-            )
+            ))
 
         async def delete_content(self, request):
             self.delete_calls += 1
-            return CanonicalMutationResult(
+            return canonical_mutation_render(request, CanonicalMutationResult(
                 request.activity_id,
                 request.ap_object_id,
                 {
@@ -1283,7 +1289,7 @@ async def test_post_commit_restart_re_evaluates_newer_desired_delete(tmp_path) -
                     "actor": user.actor_url,
                     "object": request.ap_object_id,
                 },
-            )
+            ))
 
         async def send_user_actor_deliveries(self, **_kwargs):
             return []
@@ -1294,7 +1300,7 @@ async def test_post_commit_restart_re_evaluates_newer_desired_delete(tmp_path) -
     # Simulate process death before the in-process follow-up drain.  A fresh
     # service discovers the durable desired Delete and completes it.
     database.content_mutations.reserve_next(
-        object_id="https://bridge.example/posts/1", target_inbox_urls=[]
+        object_id="https://bridge.example/posts/1", target_inbox_urls=None
     )
     recovered = UserActorDeliveryService(database, gateway, AllowAllPolicy())
     await recovered.drain_mutations(limit=10)
@@ -1325,7 +1331,7 @@ async def test_cancellation_before_mutation_drain_leaves_reserved_work_restartab
     from src.models import UserActorContentMutation
 
     database = Database(f"sqlite:///{tmp_path / 'pre-dispatch-cancel.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -1337,7 +1343,7 @@ async def test_cancellation_before_mutation_drain_leaves_reserved_work_restartab
         public_key_pem="public",
         private_key_pem="private",
     )
-    database.activitypub_objects.create_published_activity_object(
+    create_remote_publication(database,
         actor_username="alice",
         actor_url=user.actor_url,
         community_actor_url="https://remote.example/c/group",
@@ -1360,7 +1366,7 @@ async def test_cancellation_before_mutation_drain_leaves_reserved_work_restartab
         == "accepted"
     )
     database.content_mutations.reserve_next(
-        object_id="https://bridge.example/posts/1", target_inbox_urls=[]
+        object_id="https://bridge.example/posts/1", target_inbox_urls=None
     )
 
     class Gateway:
@@ -1368,7 +1374,7 @@ async def test_cancellation_before_mutation_drain_leaves_reserved_work_restartab
 
         async def update_content(self, request):
             self.calls += 1
-            return CanonicalMutationResult(
+            return canonical_mutation_render(request, CanonicalMutationResult(
                 request.activity_id,
                 request.ap_object_id,
                 {
@@ -1377,7 +1383,7 @@ async def test_cancellation_before_mutation_drain_leaves_reserved_work_restartab
                     "actor": user.actor_url,
                     "object": request.ap_object_id,
                 },
-            )
+            ))
 
         async def delete_content(self, _request):
             raise AssertionError
@@ -1395,3 +1401,39 @@ async def test_cancellation_before_mutation_drain_leaves_reserved_work_restartab
         database, gateway, AllowAllPolicy()
     ).drain_mutations()
     assert gateway.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_repeat_edit_after_rejected_render_retains_reserved_identity(tmp_path):
+    """Repeating an edit after rejected canonical rendering preserves its operation identity."""
+    from datetime import datetime, timezone
+    from support.db import add_registered_user, build_database
+    from src.models import UserActorContentMutation
+
+    database = build_database(tmp_path, 'render-backoff.db')
+    add_registered_user(database)
+    user = database.users.get_user_by_discord_user_id('123')
+    published = create_remote_publication(
+        database, actor_username=user.activitypub_username, actor_url=user.actor_url,
+        community_actor_url='https://remote.example/c/group',
+        activity_id=f'{user.actor_url}/activities/create/posts/1',
+        object_id=f'{user.actor_url}/objects/posts/1', kind='post', title='Topic',
+        body_markdown='old', in_reply_to_object_id=None,
+        discord_channel_id=10, discord_message_id=11,
+    )
+    gateway = AsyncMock()
+    gateway.update_content.return_value = SimpleNamespace(
+        activity_id='wrong-activity', object_id=published.object_id, activity_json={})
+    service = UserActorDeliveryService(database, gateway, AllowAllPolicy())
+    timestamp = datetime(2026, 6, 16, tzinfo=timezone.utc)
+    await service.submit_update(object_id=published.object_id, title='Topic',
+                                body_markdown='new', edited_timestamp=timestamp)
+    await service.drain_mutations()
+    with database.session() as session:
+        mutation = session.scalar(select(UserActorContentMutation))
+        before = (mutation.id, mutation.activity_id, mutation.next_attempt_at)
+    await service.submit_update(object_id=published.object_id, title='Topic',
+                                body_markdown='new', edited_timestamp=timestamp)
+    with database.session() as session:
+        mutations = list(session.scalars(select(UserActorContentMutation)))
+        assert [(m.id, m.activity_id, m.next_attempt_at) for m in mutations] == [before]
