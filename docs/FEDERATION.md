@@ -1,9 +1,9 @@
 # Federation
 
 The bridge connects Discord forum channels and user-owned feeds to selected
-ActivityPub communities and Person actors. Its federation is intended for Lemmy and
+ActivityPub communities and Person actors. It supports Lemmy and
 other threadiverse software, NodeBB categories, and selected Mastodon-style
-replies. It is not a general-purpose ActivityPub server.
+replies.
 
 ## Protocols
 
@@ -37,12 +37,12 @@ community outbox, are empty collections.
 ## Supported activities
 
 Support is limited to mapped communities, registered users, and applicable
-federation and community policies; it is not generic inbox processing.
+federation and community policies.
 
 | Activity | Incoming | Outgoing |
 | --- | --- | --- |
 | `Follow`, `Undo(Follow)` | Follow or unfollow a local community or user. | Bridge Service follows remote communities; individual registered Person actors independently follow/unfollow remote Person actors. |
-| `Accept(Follow)`, `Reject(Follow)` | Reconcile signed responses to a current user-owned remote Person Follow; community follows use their existing handler. | Accept a Follow of a local community or user. |
+| `Accept(Follow)`, `Reject(Follow)` | Accept or reject a pending Follow of a remote community or Person. | Accept a Follow of a local community or user. |
 | `Create(Page\|Article\|Note)` | Supported community posts and replies, public root Notes from accepted remote Person follows, and replies to retained Person posts. | User-authored `Page`/`Note` content and Person `Note` replies to retained conversations. |
 | `Update`, `Delete` | Update or delete supported mapped content from its authorised owner. | Propagate supported content edits and deletions; user profile changes send `Update(Person)`. |
 | `Announce` | Community distribution of supported `Create`, `Update`, or `Delete`; NodeBB also uses `Announce` of a `Note`/`Article` or its URL. | A local Group distributes supported creates, updates, and deletes to followers. |
@@ -54,17 +54,10 @@ registered Person author. For locally hosted communities, a remote bridge's
 accepted Service may authorise its own registered Person actors; content
 updates and deletes still require the original owner.
 
-For already mapped remote Community content, an authenticated Group-distributed
-`Announce(Update/Delete)` may update **only that Group's Discord-facing view**.
-It does not acquire the original Person's authorship or delete the original
-Person Note. A first-Create provenance snapshot remains immutable; the current
-Group view and terminal Group tombstone are stored on the canonical mapping.
-A processed inbound mutation receipt confirms that SQLite committed a new
-revision, **not** that every Discord destination is up to date. Each target
-retains an applied revision and retry state. New bot-created Community
-roots/comments carry exact identity markers for proof-based reconciliation
-of lost Discord POST acknowledgements; an unproven legacy `unknown` is never
-blindly re-POSTed.
+An authenticated Group's `Announce(Update/Delete)` can change the copy shown
+for that community while preserving the original Person's authorship and object.
+Late Create or Update activities cannot restore a deleted community copy. An
+older timestamped Update cannot roll back a newer timestamped update.
 
 ## Interoperability
 
@@ -76,22 +69,15 @@ blindly re-POSTed.
   use `Note`; the bridge uses `inReplyTo` and verified Group mappings to
   associate replies with topics. Outgoing NodeBB posts and replies include
   their conversation `context`.
-- **Mastodon / remote Person:** registered users have public profiles and can
-  publish Personal Feed Notes. Each local Person can Follow a remote Person
-  and route newly received public Notes into one or more Discord text channels.
-  The received remote Note's root is shown with the original handle/avatar via
-  a bot-owned Incoming webhook without duplicating the author in the root
-  body. The complete canonical source URL remains the root's last line; bot
-  comments use a fixed identity marker and native Replies.
-  Signed replies from registered Discord users use the same canonical Person
-  identity, stable `inReplyTo`, and original explicit direct-recipient actor IDs
-  in the ActivityStreams audience. This is not full Mastodon compatibility.
+- **Mastodon / remote Person:** registered users publish public Notes and can
+  follow remote people. Accepted follows deliver new public Notes to Discord;
+  replies use the registered author's Person identity, `inReplyTo`, and the
+  original explicit recipients. This covers supported Note conversations;
+  full Mastodon compatibility is not established.
 
-A remote NodeBB Follow needs an explicit signed `Accept`; HTTP success for a
-Follow does not mean it was accepted. A locally queued publication likewise
-only confirms local admission. Remote HTTP success does not guarantee that a
-peer displayed the content: during live testing NodeBB returned success for a
-post it rejected under its minimum-length rule.
+A remote Follow requires a signed `Accept`. HTTP success for a Follow means the
+request was received, rather than accepted. A peer can also acknowledge a
+publication without displaying it when its own content rules reject the post.
 
 ## Delivery and limitations
 
@@ -100,12 +86,9 @@ sends. A delivery whose network outcome is unknown is not blindly retried;
 remote delivery is not exactly once. Follow recovery requires confirmation of
 the remote state before any local subscription state is changed.
 
-Remote Person feeds do not crawl timelines or retrieve missing earlier
-comments, and do not forward non-public or followers-only content to Discord.
-Person Follow/Undo, delivery and cancellation have separate durable transport
-states: `uncertain` means the HTTP outcome cannot be proved and is not blindly
-resent. A Discord webhook root's original webhook identity is retained for
-subsequent edits/deletes; removing that webhook prevents those operations.
+Remote Person feeds receive new public content. Historical timelines, missing
+earlier comments, and followers-only posts are not retrieved. Edits and deletions
+of Discord webhook posts require the original webhook to remain available.
 
 Remote Community posts/replies and remote Person-feed roots/replies render
 raster images as Discord attachments. The bridge recognizes ActivityPub Image
@@ -114,13 +97,11 @@ and HTML `img` sources. It keeps the original source link, suppresses link
 previews and replaces its own attachments on Update; removal or Delete clears
 old files. Failed or disallowed downloads leave the text and source link.
 
-Downloads are HTTPS-only (port 443), use public DNS results at the connection
-boundary and revalidate each redirect. Supported files are PNG, JPEG, GIF and
-WebP, with matching MIME and raster format. Up to four unique images per
-message, 5 MiB and 25 million pixels per image, five seconds per download and
-three redirects are allowed. Files are uploaded from memory, not stored on
-local disk. Discord permissions still apply. Already delivered messages are
-not backfilled merely because the bridge has been upgraded.
+Images must be publicly accessible over HTTPS on port 443. Supported files
+are PNG, JPEG, GIF and WebP, with matching MIME and raster format. Limits are
+four unique images per message, 5 MiB and 25 million pixels per image, five
+seconds per download, and three redirects. Discord permissions still apply.
+Upgrading the bridge does not add images to previously delivered messages.
 
 The bridge does not implement ActivityPub client-to-server, NodeInfo, generic
 boost handling, voting, likes, polls, reactions, or historical Discord channel
