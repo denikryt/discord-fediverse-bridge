@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from support.gateway import build_gateway_mock
 from src.bridge_policy import BridgePolicyService
 from src.community_sync.runtime import CommunityRuntime
 from src.db import Database
@@ -27,7 +28,7 @@ def build_publish_service(
     """Build a publish service with a stable fake gateway by default."""
     return ContentPublishService(
         database=database,
-        fedify_gateway=fedify_gateway or AsyncMock(),
+        fedify_gateway=fedify_gateway or build_gateway_mock(),
         bridge_prefix="[bridge]",
         bridge_policy_service=build_test_policy_service(database),
     )

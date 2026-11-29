@@ -26,12 +26,10 @@ TEMP_SUFFIX = ".partial"
 MANIFEST_VERSION = 1
 RESTORE_MARKER = ".bridge-restore-state.json"
 
-# Exact SQLite DDL manifests from the tagged release writer and the unchanged
-# main writer. They are an archive source guard, not a substitute for migration
-# identity/row admission performed by the versioned runner (CP03/CP04).
+# The tagged-release DDL digest admits the sole supported legacy writer.
+# Identity and row admission remain the versioned runner’s responsibility.
 _SOURCE_SCHEMA_DIGESTS = {
     "4edc027e25054a91cc3e5144bc5bc37ee955339fc3492192cc707b9cf177537d": "released_v0",
-    "3b5a087fc4d5df3452d4ff8b63de9b2bfe8ec4c4740fd5cc05c2911df2bf408b": "known_main_v0",
 }
 
 
@@ -55,7 +53,7 @@ def schema_entries_fingerprint(entries: object) -> str:
 
 
 def classify_legacy_sqlite_schema(entries: object) -> str | None:
-    """Classify only the two source-writer DDL profiles in the feature scope."""
+    """Recognize only the immutable tagged-release v0 schema."""
     return _SOURCE_SCHEMA_DIGESTS.get(schema_entries_fingerprint(entries))
 
 
@@ -753,7 +751,7 @@ def _validate_complete_tree(root: Path) -> None:
         raise RuntimeError("backup database hash mismatch")
     source_profile = manifest.get("source_profile")
     if source_profile is not None and (
-        source_profile not in {"released_v0", "known_main_v0", "ready_v1"}
+        source_profile not in {"released_v0", "ready_v1"}
         or inspect_migration_backup_source(database) != source_profile
     ):
         raise RuntimeError("backup source profile does not match SQLite schema")

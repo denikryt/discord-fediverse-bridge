@@ -10,11 +10,13 @@ from unittest.mock import AsyncMock
 
 import discord
 import pytest
+from sqlalchemy import update
 
 from src.activitypub_models import ActivityPubEvent
 from src.content_publish_service import ContentPublishService
 from src.local_communities.runtime import LocalCommunityRuntime
 from src.local_communities.service import LocalCommunityService
+from src.models import LocalCommunityMessage
 from support.db import build_database
 from support.discord import (
     build_bot,
@@ -69,6 +71,13 @@ def _post_event(*, actor_id: str = "https://lemmy.example/u/bob") -> ActivityPub
             "occurred_at": "2026-05-19T10:00:00Z",
             "community_actor_id": "https://bridge.example/actors/communities/hackers",
             "actor_id": actor_id,
+            "verified_sender_actor_id": actor_id,
+            "source_activity_json": {
+                "id": "https://lemmy.example/activities/create/post/1",
+                "type": "Create",
+                "actor": actor_id,
+                "object": "https://lemmy.example/post/1",
+            },
             "object": {
                 "ap_id": "https://lemmy.example/post/1",
                 "kind": "post",
@@ -99,6 +108,13 @@ def _comment_event(
             "occurred_at": "2026-05-19T10:05:00Z",
             "community_actor_id": "https://bridge.example/actors/communities/hackers",
             "actor_id": actor_id,
+            "verified_sender_actor_id": actor_id,
+            "source_activity_json": {
+                "id": "https://lemmy.example/activities/create/comment/1",
+                "type": "Create",
+                "actor": actor_id,
+                "object": "https://lemmy.example/comment/1",
+            },
             "object": {
                 "ap_id": "https://lemmy.example/comment/1",
                 "kind": "comment",
@@ -135,7 +151,7 @@ async def test_remote_follow_to_local_community_persists_remote_subscriber_and_s
         remote_actor_id="https://lemmy.example/u/bob",
     )
 
-    assert result.status == "processed"
+    assert result.status == "processed", result.detail
     assert remote_subscriber is not None
     runtime.fedify_gateway.accept_local_community_follow.assert_awaited_once()
 
@@ -286,7 +302,7 @@ async def test_remote_follower_top_level_post_creates_new_discord_thread(
         )
     )
 
-    assert result.status == "processed"
+    assert result.status == "processed", result.detail
     assert created is not None
     forum_channel.create_thread.assert_awaited_once()
     assert forum_channel.create_thread.await_args.kwargs["content"] == (
@@ -328,6 +344,14 @@ async def test_remote_follower_nested_reply_uses_real_discord_message_reference(
         parent_discord_message_id=300,
         direction="ap_to_discord",
     )
+    # The seeded parent has a Discord host surface; mark its completed delivery
+    # so nested replies can use it as a verified parent in this Group.
+    with database.session() as session:
+        session.execute(
+            update(LocalCommunityMessage)
+            .where(LocalCommunityMessage.ap_object_id == "https://lemmy.example/comment/0")
+            .values(host_delivery_state="delivered")
+        )
 
     async def send_with_type_check(content: str, **kwargs: object) -> object:
         """Assert the runtime passes one real discord.py MessageReference."""
@@ -357,7 +381,7 @@ async def test_remote_follower_nested_reply_uses_real_discord_message_reference(
         )
     )
 
-    assert result.status == "processed"
+    assert result.status == "processed", result.detail
     assert created is not None
     created_surface = (
         database.local_community_surfaces.get_host_local_community_message_surface(

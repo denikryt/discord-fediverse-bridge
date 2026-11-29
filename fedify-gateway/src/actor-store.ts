@@ -144,6 +144,11 @@ async function loadBridgeActorKeyPair(
   // The bridge actor key is durable Python-owned state. Missing storage is a
   // startup/migration error rather than a reason to create a temporary identity.
   const row = await loadBridgeActorKey(config);
+  // A key stored for another Service cannot authorize this configured sender.
+  // Reject the mismatch before Fedify can begin an outbound HTTP request.
+  if (row.actorUrl !== getBridgeActorIdentity(config).actorId.href) {
+    throw new Error("Stored bridge actor key belongs to another Service");
+  }
   if (row.algorithm !== "RSASSA-PKCS1-v1_5") {
     throw new Error(`Unsupported bridge actor key algorithm: ${row.algorithm}`);
   }

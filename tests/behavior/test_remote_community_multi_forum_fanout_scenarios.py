@@ -45,7 +45,7 @@ def _event(group: str = GROUP_A, *, kind: str = "post", owner: str = OWNER, acti
 def _setup(tmp_path: Path, channels: dict[int, tuple[int, int]], *, group: str = GROUP_A):
     """Create a real SQLite DB with accepted subscriptions and fake Discord boundary."""
     db = Database(f"sqlite:///{tmp_path / 'fanout.db'}")
-    db.create_all()
+    db.migrate()
     for channel in channels:
         db.remote_subscriptions.create_subscription(
             discord_channel_id=channel, lemmy_community_actor_id=group,

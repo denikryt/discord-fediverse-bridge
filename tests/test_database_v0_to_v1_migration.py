@@ -12,9 +12,10 @@ from pathlib import Path
 import pytest
 from sqlalchemy import text
 
+from support.schema_snapshots import SCHEMA_DIRECTORY
 from src.db import Database
 from src.db.backup import classify_legacy_sqlite_schema, schema_entries_fingerprint
-from src.db.main_v0_admission import inspect_known_main_identities
+from src.db.legacy_identity_admission import inspect_legacy_identities
 from src.db.migration_steps.v0_to_v1 import transfer_released_v0_tables
 from src.db.migrations import (
     Stage4IdentityMigrationConfig,
@@ -22,7 +23,6 @@ from src.db.migrations import (
 )
 
 
-_FIXTURES = Path(__file__).parent / "fixtures" / "database"
 _CONFIG = Stage4IdentityMigrationConfig(
     public_origin="https://bridge.example",
     service_actor_identifier="bridge",
@@ -34,8 +34,22 @@ def _fixture(tmp_path: Path, name: str) -> tuple[Database, Path]:
     """Load one immutable historical SQL snapshot into a fresh SQLite file."""
     path = tmp_path / f"{name}.db"
     with sqlite3.connect(path) as conn:
-        conn.executescript((_FIXTURES / f"{name}_schema.sql").read_text())
+        conn.executescript((SCHEMA_DIRECTORY / "v0.sql").read_text())
     return Database(f"sqlite:///{path}"), path
+
+
+def _transferred_release(tmp_path: Path) -> tuple[Database, Path]:
+    """Prepare the official release transfer stage for identity-only scenarios."""
+    database, path = _fixture(tmp_path, "released_v0")
+    with database.engine.connect() as conn:
+        conn.rollback()
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        conn.rollback()
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        transfer_released_v0_tables(conn)
+        conn.commit()
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+    return database, path
 
 
 def _snapshot(conn: object) -> str:
@@ -147,9 +161,9 @@ def test_tagged_release_data_transfer_preserves_all_old_rows_and_main_ddl(tmp_pa
         database.close()
 
 
-def test_typed_main_cutover_preserves_unaffected_accepted_relations(tmp_path: Path) -> None:
+def test_typed_release_cutover_preserves_unaffected_accepted_relations(tmp_path: Path) -> None:
     """A verified typed source must never purge already accepted subscription rows."""
-    database, _path = _fixture(tmp_path, "known_main_v0")
+    database, _path = _transferred_release(tmp_path)
     try:
         with database.engine.begin() as conn:
             _seed_local_actors(conn, legacy=False)
@@ -165,7 +179,7 @@ def test_typed_main_cutover_preserves_unaffected_accepted_relations(tmp_path: Pa
             source_subscriber = conn.execute(text("SELECT * FROM remote_subscribers")).one()
             source_follow = conn.execute(text("SELECT * FROM bridge_actor_follows")).one()
             source_user_follower = conn.execute(text("SELECT * FROM user_actor_followers")).one()
-            evidence = inspect_known_main_identities(conn, _CONFIG)
+            evidence = inspect_legacy_identities(conn, _CONFIG)
             assert evidence.state == "typed"
             assert not evidence.changed_local_community_ids
             assert not evidence.service_actor_changed
@@ -183,9 +197,9 @@ def test_typed_main_cutover_preserves_unaffected_accepted_relations(tmp_path: Pa
         database.close()
 
 
-def test_legacy_main_cutover_invalidates_only_changed_owner_relations(tmp_path: Path) -> None:
+def test_legacy_release_cutover_invalidates_only_changed_owner_relations(tmp_path: Path) -> None:
     """Source-owned follows cannot survive actor ID changes, but rows stay retriable."""
-    database, _path = _fixture(tmp_path, "known_main_v0")
+    database, _path = _transferred_release(tmp_path)
     try:
         with database.engine.begin() as conn:
             _seed_local_actors(conn, legacy=True)
@@ -198,7 +212,7 @@ def test_legacy_main_cutover_invalidates_only_changed_owner_relations(tmp_path: 
                     'accepted','pending',:now,:now)
             """),dict(now=_NOW))
         with database.engine.begin() as conn:
-            evidence = inspect_known_main_identities(conn, _CONFIG)
+            evidence = inspect_legacy_identities(conn, _CONFIG)
             assert evidence.state == "legacy"
             assert evidence.changed_local_community_ids == (3,)
             assert evidence.service_actor_changed
@@ -221,11 +235,11 @@ def test_legacy_main_cutover_invalidates_only_changed_owner_relations(tmp_path: 
 
 
 @pytest.mark.parametrize("attack", ["mixed_namespaces","foreign_actor","changed_endpoint","wrong_key"])
-def test_known_main_rejects_unverifiable_legacy_identity(
+def test_release_rejects_unverifiable_legacy_identity(
     tmp_path: Path,attack: str
 ) -> None:
     """No unsupported or partial identity evidence is adopted into v1."""
-    database, path = _fixture(tmp_path, "known_main_v0")
+    database, path = _transferred_release(tmp_path)
     try:
         with database.engine.begin() as conn:
             _seed_local_actors(conn, legacy=True)
@@ -243,7 +257,7 @@ def test_known_main_rejects_unverifiable_legacy_identity(
         before = path.read_bytes()
         with database.engine.connect() as conn:
             with pytest.raises(RuntimeError):
-                inspect_known_main_identities(conn, _CONFIG)
+                inspect_legacy_identities(conn, _CONFIG)
         assert path.read_bytes() == before
     finally:
         database.close()
@@ -255,7 +269,7 @@ def test_stored_object_identity_must_match_owner_cutover_state(
     tmp_path: Path, legacy: bool
 ) -> None:
     """A typed main owner cannot retain old AP objects, nor vice versa."""
-    database, path = _fixture(tmp_path, "known_main_v0")
+    database, path = _transferred_release(tmp_path)
     try:
         with database.engine.begin() as conn:
             _seed_local_actors(conn, legacy=legacy)
@@ -274,7 +288,7 @@ def test_stored_object_identity_must_match_owner_cutover_state(
         before = path.read_bytes()
         with database.engine.connect() as conn:
             with pytest.raises(RuntimeError, match="object identity"):
-                inspect_known_main_identities(conn, _CONFIG)
+                inspect_legacy_identities(conn, _CONFIG)
         assert path.read_bytes() == before
     finally:
         database.close()
@@ -282,25 +296,25 @@ def test_stored_object_identity_must_match_owner_cutover_state(
 
 def test_outgoing_follow_without_verified_service_key_is_not_adopted(tmp_path: Path) -> None:
     """A remote Follow row cannot prove the sending Service's AP key owner."""
-    database, _path = _fixture(tmp_path, "known_main_v0")
+    database, _path = _transferred_release(tmp_path)
     try:
         with database.engine.begin() as conn:
             _seed_local_actors(conn, legacy=True)
             conn.execute(text("DELETE FROM bridge_actor_keys"))
         with database.engine.connect() as conn:
             with pytest.raises(RuntimeError, match="lacks original Service key"):
-                inspect_known_main_identities(conn, _CONFIG)
+                inspect_legacy_identities(conn, _CONFIG)
     finally:
         database.close()
 
 
 def test_no_local_actors_and_no_relationships_remains_identity_neutral(tmp_path: Path) -> None:
     """A known physical schema with no local identity has no cutover to invent."""
-    database, _path = _fixture(tmp_path, "known_main_v0")
+    database, _path = _transferred_release(tmp_path)
     try:
         with database.engine.connect() as conn:
-            assert inspect_known_main_identities(conn, None).state == "empty"
-            assert inspect_known_main_identities(conn, _CONFIG).state == "empty"
+            assert inspect_legacy_identities(conn, None).state == "empty"
+            assert inspect_legacy_identities(conn, _CONFIG).state == "empty"
     finally:
         database.close()
 
@@ -325,11 +339,11 @@ def test_release_transfer_errors_roll_back_all_schema_and_data(tmp_path: Path) -
         database.close()
 
 
-def test_legacy_main_upgrade_selectively_invalidates_changed_actor_relationships(
+def test_legacy_release_upgrade_selectively_invalidates_changed_actor_relationships(
     tmp_path: Path,
 ) -> None:
     """Legacy actor invalidation survives the complete v0→v1→v2 upgrade."""
-    database, path = _fixture(tmp_path, "known_main_v0")
+    database, path = _fixture(tmp_path, "released_v0")
     try:
         with database.engine.begin() as conn:
             _seed_local_actors(conn, legacy=True)

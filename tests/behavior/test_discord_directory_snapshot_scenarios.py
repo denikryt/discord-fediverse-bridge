@@ -19,7 +19,7 @@ from tests_constants import BRIDGE_EXAMPLE_DOMAIN, LEMMY_EXAMPLE_DOMAIN
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite database for snapshot behavior tests."""
     database = Database(f"sqlite:///{tmp_path / 'directory.db'}")
-    database.create_all()
+    database.migrate()
     return database
 
 
@@ -107,6 +107,7 @@ async def test_create_community_command_stores_guild_and_forum_snapshots(
 async def test_subscribe_community_stores_snapshots_for_remote_subscription(
     tmp_path: Path,
     command_tree,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A successful remote `/subscribe-community` captures subscribed forum labels."""
     database = _database(tmp_path)
@@ -115,7 +116,13 @@ async def test_subscribe_community_stores_snapshots_for_remote_subscription(
     forum = _forum_channel(name="lemmy-news")
     fedify_gateway = AsyncMock()
     community_actor_url = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/news"
-    fedify_gateway.follow_community.return_value = SimpleNamespace(
+    # Command submission verifies a remote choice through the public Lemmy API.
+    remote_client = AsyncMock()
+    remote_client.resolve_community.return_value = {
+        "actor_id": community_actor_url, "name": "news", "id": 1,
+    }
+    monkeypatch.setattr("src.commands.subscribe.LemmyClient", lambda _origin: remote_client)
+    fedify_gateway.prepare_community_follow.return_value = SimpleNamespace(
         community_actor_url=community_actor_url,
         community_inbox_url=f"{community_actor_url}/inbox",
         follow_activity_id=f"https://{BRIDGE_EXAMPLE_DOMAIN}/activities/follow/news",

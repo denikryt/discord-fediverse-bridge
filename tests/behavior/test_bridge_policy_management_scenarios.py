@@ -32,7 +32,7 @@ def _settings(**overrides: str) -> Settings:
 def _database(tmp_path: Path) -> Database:
     """Create one migrated SQLite database for observable persistence checks."""
     database = Database(f"sqlite:///{tmp_path / 'bridge.db'}")
-    database.create_all()
+    # A fresh deployment uses migration bootstrap to create the versioned schema.
     database.migrate()
     return database
 

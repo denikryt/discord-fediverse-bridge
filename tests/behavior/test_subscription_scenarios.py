@@ -12,7 +12,11 @@ import pytest
 
 from src.activitypub_handlers import dispatch_activitypub_event
 from src.activitypub_models import FollowLifecycleEvent
+from support.subscription_runtime import GROUP, build_subscription_world
+from support.db import add_accepted_subscription
 from src.commands import subscribe, unsubscribe
+from sqlalchemy import select
+from src.models import BridgeActorFollow
 from src.db import Database
 from tests_constants import BRIDGE_EXAMPLE_DOMAIN, LEMMY_EXAMPLE_DOMAIN
 
@@ -20,7 +24,7 @@ from tests_constants import BRIDGE_EXAMPLE_DOMAIN, LEMMY_EXAMPLE_DOMAIN
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite repository for subscription behavior scenarios."""
     database = Database(f"sqlite:///{tmp_path / 'behavior-subscriptions.db'}")
-    database.create_all()
+    database.migrate()
     return database
 
 
@@ -44,261 +48,89 @@ def _register_user(database: Database, discord_user_id: str = "1234567890") -> N
 
 
 @pytest.mark.asyncio
-async def test_no_subscription_subscribe_command_sends_follow_and_marks_pending(
-    tmp_path: Path,
-    command_tree,
-    interaction,
-    forum_channel,
-    lemmy,
-    fedify_gateway,
-) -> None:
-    """A fresh moderator subscribe should create one pending follow lifecycle row."""
-    database = _database(tmp_path)
-    # subscribe-community requires a registered user; interaction.user.id is "1234567890"
-    _register_user(database)
-    community_actor_url = _community_actor_url()
-    fedify_gateway.follow_community.return_value = SimpleNamespace(
-        community_actor_url=community_actor_url,
-        community_inbox_url=f"{community_actor_url}/inbox",
-        follow_activity_id=f"https://{BRIDGE_EXAMPLE_DOMAIN}/activities/follow/1",
-    )
-
-    subscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        SimpleNamespace(discord_guild_allowlist=[], federation_allowlist=[]),
-        policy_service=build_test_policy_service(database),
-    )
-
-    command = command_tree.commands["subscribe-community"]
-    await command.callback(
-        interaction,
-        community=f"{community_actor_url}|hackers|777",
-        channel=forum_channel,
-        instance_domain=f"https://{LEMMY_EXAMPLE_DOMAIN}",
-    )
-    subscription = database.remote_subscriptions.get_subscription_by_channel(
-        forum_channel.id
-    )
-    bridge_follow = database.bridge_actor_follows.get_bridge_actor_follow(
-        community_actor_url
-    )
-
-    assert subscription is not None
-    assert subscription.status == "pending"
-    # A bridge_actor_follows row must be created alongside the channel subscription.
-    assert bridge_follow is not None
-    assert bridge_follow.status == "pending"
-    assert bridge_follow.community_actor_id == community_actor_url
-    fedify_gateway.follow_community.assert_awaited_once_with(community_actor_url)
-    send_call = interaction.response.send_message.await_args
-    assert send_call.args == (
-        "<@1234567890> subscribed <#12345> to **hackers@lemmy.example**. Waiting for federation acceptance.",
-    )
-    assert send_call.kwargs.get("ephemeral", False) is False
-    assert send_call.kwargs["allowed_mentions"].users is False
+async def test_no_subscription_subscribe_command_sends_follow_and_marks_pending(tmp_path, monkeypatch, command_tree, interaction, forum_channel):
+    """Execute a subscription command and observe one durable Follow generation."""
+    world = build_subscription_world(tmp_path, monkeypatch, command_tree, interaction)
+    await world.command(interaction, community=GROUP, channel=forum_channel, instance_domain=None)
+    first = world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP)
+    assert first is not None
+    binding = world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id)
+    assert binding.follow_activity_id == first.follow_activity_id
+    world.gateway.send_prepared_community_follow.assert_awaited_once()
+    assert first.follow_dispatch_state == "sent"
 
 
 @pytest.mark.asyncio
-async def test_second_channel_reuses_existing_accepted_bridge_follow(
-    tmp_path: Path,
-    command_tree,
-    interaction,
-    forum_channel,
-    lemmy,
-    fedify_gateway,
-) -> None:
-    """Second channel subscribing to an already-accepted community activates immediately."""
-    database = _database(tmp_path)
-    _register_user(database)
-    community_actor_url = _community_actor_url()
-    follow_activity_id = f"https://{BRIDGE_EXAMPLE_DOMAIN}/activities/follow/1"
-    # Pre-seed: bridge actor already accepted for this community, first channel active.
-    database.bridge_actor_follows.create_bridge_actor_follow(
-        community_actor_id=community_actor_url,
-        follow_activity_id=follow_activity_id,
-        community_inbox_url=f"{community_actor_url}/inbox",
-        status="accepted",
-    )
-    # Different channel from forum_channel — first one is already subscribed.
-    database.remote_subscriptions.create_subscription(
-        discord_channel_id=99999,
-        lemmy_community_actor_id=community_actor_url,
-        lemmy_community_name="hackers",
-        lemmy_community_id=777,
-        community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-        community_inbox_url=f"{community_actor_url}/inbox",
-        follow_activity_id=follow_activity_id,
-        initiated_by_discord_user_id="9999",
-        status="accepted",
-    )
-
-    subscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        SimpleNamespace(discord_guild_allowlist=[], federation_allowlist=[]),
-        policy_service=build_test_policy_service(database),
-    )
-
-    command = command_tree.commands["subscribe-community"]
-    await command.callback(
-        interaction,
-        community=f"{community_actor_url}|hackers|777",
-        channel=forum_channel,
-        instance_domain=f"https://{LEMMY_EXAMPLE_DOMAIN}",
-    )
-    new_subscription = database.remote_subscriptions.get_subscription_by_channel(
-        forum_channel.id
-    )
-
-    # No new Follow sent — bridge actor already federated.
-    fedify_gateway.follow_community.assert_not_awaited()
-    assert new_subscription is not None
-    # Second channel is immediately accepted — no need to wait.
-    assert new_subscription.status == "accepted"
-    # Still only one bridge_actor_follows row.
-    bridge_follow = database.bridge_actor_follows.get_bridge_actor_follow(
-        community_actor_url
-    )
-    assert bridge_follow is not None
-    assert bridge_follow.status == "accepted"
+async def test_second_channel_reuses_existing_accepted_bridge_follow(tmp_path, monkeypatch, command_tree, interaction, forum_channel):
+    """Execute a subscription command and observe one durable Follow generation."""
+    world = build_subscription_world(tmp_path, monkeypatch, command_tree, interaction)
+    await world.command(interaction, community=GROUP, channel=forum_channel, instance_domain=None)
+    first = world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP)
+    assert first is not None
+    binding = world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id)
+    assert binding.follow_activity_id == first.follow_activity_id
+    assert world.database.bridge_actor_follows.accept_verified_follow(
+        follow_activity_id=first.follow_activity_id, actor_id=GROUP)
+    channel = SimpleNamespace(id=54321, name="second", mention="<#54321>")
+    await world.command(interaction, community=GROUP, channel=channel, instance_domain=None)
+    second = world.database.remote_subscriptions.get_subscription_by_channel(channel.id)
+    assert second.follow_activity_id == first.follow_activity_id
+    assert second.status == "accepted"
+    world.gateway.send_prepared_community_follow.assert_awaited_once()
+    assert first.follow_dispatch_state == "sent"
 
 
 @pytest.mark.asyncio
-async def test_pending_subscription_second_subscribe_does_not_send_follow(
-    tmp_path: Path,
-    command_tree,
-    interaction,
-    forum_channel,
-    lemmy,
-    fedify_gateway,
-) -> None:
-    """A pending subscription should return a waiting message instead of a second follow."""
-    database = _database(tmp_path)
-    _register_user(database)
-    database.remote_subscriptions.create_subscription(
-        discord_channel_id=forum_channel.id,
-        lemmy_community_actor_id=_community_actor_url(),
-        lemmy_community_name="hackers",
-        lemmy_community_id=777,
-        community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-        status="pending",
-    )
-
-    subscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        SimpleNamespace(discord_guild_allowlist=[], federation_allowlist=[]),
-        policy_service=build_test_policy_service(database),
-    )
-
-    command = command_tree.commands["subscribe-community"]
-    await command.callback(
-        interaction,
-        community=f"{_community_actor_url()}|hackers|777",
-        channel=forum_channel,
-        instance_domain=f"https://{LEMMY_EXAMPLE_DOMAIN}",
-    )
-
-    fedify_gateway.follow_community.assert_not_awaited()
-    interaction.response.send_message.assert_awaited_once_with(
-        "Forum channel <#12345> is already used by another bridge community or subscription.",
-        ephemeral=True,
-    )
+async def test_pending_subscription_second_subscribe_does_not_send_follow(tmp_path, monkeypatch, command_tree, interaction, forum_channel):
+    """Execute a subscription command and observe one durable Follow generation."""
+    world = build_subscription_world(tmp_path, monkeypatch, command_tree, interaction)
+    await world.command(interaction, community=GROUP, channel=forum_channel, instance_domain=None)
+    first = world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP)
+    assert first is not None
+    binding = world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id)
+    assert binding.follow_activity_id == first.follow_activity_id
+    channel = forum_channel
+    await world.command(interaction, community=GROUP, channel=channel, instance_domain=None)
+    second = world.database.remote_subscriptions.get_subscription_by_channel(channel.id)
+    assert second.follow_activity_id == first.follow_activity_id
+    assert second.status == "pending"
+    world.gateway.send_prepared_community_follow.assert_awaited_once()
+    assert first.follow_dispatch_state == "sent"
 
 
 @pytest.mark.asyncio
-async def test_accepted_subscription_second_subscribe_does_not_send_follow(
-    tmp_path: Path,
-    command_tree,
-    interaction,
-    forum_channel,
-    lemmy,
-    fedify_gateway,
-) -> None:
-    """An already active subscription should report success without refollowing."""
-    database = _database(tmp_path)
-    _register_user(database)
-    database.remote_subscriptions.create_subscription(
-        discord_channel_id=forum_channel.id,
-        lemmy_community_actor_id=_community_actor_url(),
-        lemmy_community_name="hackers",
-        lemmy_community_id=777,
-        community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-        status="accepted",
-    )
-
-    subscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        SimpleNamespace(discord_guild_allowlist=[], federation_allowlist=[]),
-        policy_service=build_test_policy_service(database),
-    )
-
-    command = command_tree.commands["subscribe-community"]
-    await command.callback(
-        interaction,
-        community=f"{_community_actor_url()}|hackers|777",
-        channel=forum_channel,
-        instance_domain=f"https://{LEMMY_EXAMPLE_DOMAIN}",
-    )
-
-    fedify_gateway.follow_community.assert_not_awaited()
-    interaction.response.send_message.assert_awaited_once_with(
-        "Forum channel <#12345> is already used by another bridge community or subscription.",
-        ephemeral=True,
-    )
+async def test_accepted_subscription_second_subscribe_does_not_send_follow(tmp_path, monkeypatch, command_tree, interaction, forum_channel):
+    """Execute a subscription command and observe one durable Follow generation."""
+    world = build_subscription_world(tmp_path, monkeypatch, command_tree, interaction)
+    await world.command(interaction, community=GROUP, channel=forum_channel, instance_domain=None)
+    first = world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP)
+    assert first is not None
+    binding = world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id)
+    assert binding.follow_activity_id == first.follow_activity_id
+    assert world.database.bridge_actor_follows.accept_verified_follow(
+        follow_activity_id=first.follow_activity_id, actor_id=GROUP)
+    channel = forum_channel
+    await world.command(interaction, community=GROUP, channel=channel, instance_domain=None)
+    second = world.database.remote_subscriptions.get_subscription_by_channel(channel.id)
+    assert second.follow_activity_id == first.follow_activity_id
+    assert second.status == "accepted"
+    world.gateway.send_prepared_community_follow.assert_awaited_once()
+    assert first.follow_dispatch_state == "sent"
 
 
 @pytest.mark.asyncio
-async def test_follow_dispatch_failure_marks_subscription_failed(
-    tmp_path: Path,
-    command_tree,
-    interaction,
-    forum_channel,
-    lemmy,
-    fedify_gateway,
-) -> None:
-    """A gateway follow failure should become explicit failed local state."""
-    database = _database(tmp_path)
-    # subscribe-community requires a registered user; interaction.user.id is "1234567890"
-    _register_user(database)
-    fedify_gateway.follow_community.side_effect = RuntimeError("boom")
-
-    subscribe.register(
-        command_tree,
-        database,
-        fedify_gateway,
-        SimpleNamespace(discord_guild_allowlist=[], federation_allowlist=[]),
-        policy_service=build_test_policy_service(database),
-    )
-
-    command = command_tree.commands["subscribe-community"]
-    await command.callback(
-        interaction,
-        community=f"{_community_actor_url()}|hackers|777",
-        channel=forum_channel,
-        instance_domain=f"https://{LEMMY_EXAMPLE_DOMAIN}",
-    )
-    subscription = database.remote_subscriptions.get_subscription_by_channel(
-        forum_channel.id
-    )
-    bridge_follow = database.bridge_actor_follows.get_bridge_actor_follow(
-        _community_actor_url()
-    )
-
-    assert subscription is not None
-    assert subscription.status == "failed"
-    assert bridge_follow is not None
-    assert bridge_follow.status == "failed"
-    interaction.response.send_message.assert_awaited_once_with(
-        "Could not subscribe <#12345> to **hackers** because the bridge Follow request failed.",
-        ephemeral=True,
-    )
+async def test_follow_dispatch_response_loss_retains_original_sending_generation(tmp_path, monkeypatch, command_tree, interaction, forum_channel):
+    """Execute a subscription command and observe one durable Follow generation."""
+    world = build_subscription_world(tmp_path, monkeypatch, command_tree, interaction)
+    world.gateway.send_prepared_community_follow.side_effect = RuntimeError("response lost")
+    await world.command(interaction, community=GROUP, channel=forum_channel, instance_domain=None)
+    first = world.database.bridge_actor_follows.get_bridge_actor_follow(GROUP)
+    assert first is not None
+    binding = world.database.remote_subscriptions.get_subscription_by_channel(forum_channel.id)
+    assert binding.follow_activity_id == first.follow_activity_id
+    world.gateway.send_prepared_community_follow.assert_awaited_once()
+    assert first.follow_dispatch_state == "sending"
+    assert binding.status == "pending"
 
 
 @pytest.mark.asyncio
@@ -316,6 +148,10 @@ async def test_follow_accepted_event_promotes_all_pending_subscriptions(
         community_inbox_url=f"{community_actor_url}/inbox",
         status="pending",
     )
+    with database.immediate_session() as session:
+        saved = session.scalar(select(BridgeActorFollow))
+        saved.follow_dispatch_state = "sent"
+        saved.remote_software_profile = "threadiverse"
     database.remote_subscriptions.create_subscription(
         discord_channel_id=12345,
         lemmy_community_actor_id=community_actor_url,
@@ -392,6 +228,10 @@ async def test_unsubscribe_last_channel_sends_undo_follow(
         community_inbox_url=f"{community_actor_url}/inbox",
         status="accepted",
     )
+    with database.immediate_session() as session:
+        saved = session.scalar(select(BridgeActorFollow))
+        saved.follow_dispatch_state = "sent"
+        saved.remote_software_profile = "threadiverse"
     database.remote_subscriptions.create_subscription(
         discord_channel_id=forum_channel.id,
         lemmy_community_actor_id=community_actor_url,
@@ -422,7 +262,8 @@ async def test_unsubscribe_last_channel_sends_undo_follow(
     )
     # Undo(Follow) must be dispatched.
     fedify_gateway.unfollow_community.assert_awaited_once_with(
-        community_actor_url, follow_activity_id
+        community_actor_url, follow_activity_id,
+        original_inbox_url=f"{community_actor_url}/inbox",
     )
     # Bridge follow row must be cleaned up.
     assert (
@@ -450,6 +291,10 @@ async def test_unsubscribe_one_of_two_channels_keeps_bridge_follow(
         community_inbox_url=f"{community_actor_url}/inbox",
         status="accepted",
     )
+    with database.immediate_session() as session:
+        saved = session.scalar(select(BridgeActorFollow))
+        saved.follow_dispatch_state = "sent"
+        saved.remote_software_profile = "threadiverse"
     # Two channels subscribed to the same community.
     database.remote_subscriptions.create_subscription(
         discord_channel_id=forum_channel.id,

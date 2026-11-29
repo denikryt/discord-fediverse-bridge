@@ -10,6 +10,8 @@ import pytest
 
 from src.commands import unsubscribe
 from src.fedify_gateway_client import UnfollowCommunityResult
+from sqlalchemy import select
+from src.models import BridgeActorFollow
 from src.db import Database
 from tests_constants import BRIDGE_EXAMPLE_DOMAIN, LEMMY_EXAMPLE_DOMAIN
 
@@ -17,7 +19,7 @@ from tests_constants import BRIDGE_EXAMPLE_DOMAIN, LEMMY_EXAMPLE_DOMAIN
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite repository for unsubscribe retry scenarios."""
     database = Database(f"sqlite:///{tmp_path / 'unsubscribe-retry.db'}")
-    database.create_all()
+    database.migrate()
     return database
 
 
@@ -60,6 +62,10 @@ async def test_last_channel_remote_unfollow_failure_keeps_bridge_follow_for_retr
         community_inbox_url=f"{community_actor_url}/inbox",
         status="accepted",
     )
+    with database.immediate_session() as session:
+        saved = session.scalar(select(BridgeActorFollow))
+        saved.follow_dispatch_state = "sent"
+        saved.remote_software_profile = "threadiverse"
     database.remote_subscriptions.create_subscription(
         discord_channel_id=forum_channel.id,
         lemmy_community_actor_id=community_actor_url,
@@ -99,7 +105,7 @@ async def test_last_channel_remote_unfollow_failure_keeps_bridge_follow_for_retr
     )
     interaction.response.send_message.assert_awaited_once()
     send_call = interaction.response.send_message.await_args
-    assert "remote Undo(Follow) failed" in send_call.args[0]
+    assert "unresolved" in send_call.args[0].lower()
     assert send_call.kwargs["ephemeral"] is True
 
 
@@ -121,6 +127,10 @@ async def test_last_channel_missing_follow_activity_id_blocks_local_cleanup(
         community_inbox_url=f"{community_actor_url}/inbox",
         status="accepted",
     )
+    with database.immediate_session() as session:
+        saved = session.scalar(select(BridgeActorFollow))
+        saved.follow_dispatch_state = "sent"
+        saved.remote_software_profile = "threadiverse"
     database.remote_subscriptions.create_subscription(
         discord_channel_id=forum_channel.id,
         lemmy_community_actor_id=community_actor_url,

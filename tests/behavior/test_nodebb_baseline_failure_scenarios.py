@@ -18,14 +18,13 @@ from src.db.backup import create_complete_backup, restore_complete_backup
 from src.db.migrations import Stage4IdentityMigrationConfig
 
 
-@pytest.mark.xfail(strict=True, reason="CP03: repeated identity cutover erases unaffected Follow")
 def test_repeat_migrate_retains_unchanged_remote_follow_and_channel(tmp_path: Path) -> None:
     """A v1 restart must not delete an accepted remote Group relationship."""
     database = Database(f"sqlite:///{tmp_path / 'main.db'}")
     config = Stage4IdentityMigrationConfig(
         public_origin="https://bridge.example", service_actor_identifier="bridge"
     )
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate(config)
     # Both remote IDs are unrelated to any local actor URL conversion.
     with database.engine.begin() as connection:
@@ -58,7 +57,7 @@ def test_repeat_migrate_retains_unchanged_remote_follow_and_channel(tmp_path: Pa
 
 def test_release_v0_complete_backup_can_be_restored_without_media_table(tmp_path: Path) -> None:
     """The tagged release DB must be a valid zero-media migration backup source."""
-    schema = Path(__file__).parents[1] / "fixtures/database/released_v0_schema.sql"
+    schema = Path(__file__).resolve().parents[2] / "src/db/schema_versions/v0.sql"
     database_path = tmp_path / "released.db"
     with sqlite3.connect(database_path) as connection:
         connection.executescript(schema.read_text(encoding="utf-8"))

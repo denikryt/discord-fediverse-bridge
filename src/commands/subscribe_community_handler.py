@@ -315,6 +315,29 @@ class SubscribeCommunityCommandHandler:
             handle=resolved.handle,
             actor_id=resolved.actor_id,
         )
+        blocking_statuses = {"pending", "accepted"}
+        if request.channel is not None:
+            binding = self.database.remote_subscriptions.get_subscription_by_channel(
+                request.channel.id
+            )
+            follow = self.database.bridge_actor_follows.get_bridge_actor_follow(
+                resolved.actor_id
+            )
+            if (
+                binding is not None
+                and binding.lemmy_community_actor_id == resolved.actor_id
+                and binding.status == "pending"
+                and binding.discord_guild_id == request.interaction.guild_id
+                and follow is not None
+                and follow.status == "pending"
+                and follow.follow_dispatch_state == "prepared"
+                and not follow.cancel_requested
+                and binding.follow_activity_id == follow.follow_activity_id
+                and binding.community_inbox_url == follow.community_inbox_url
+            ):
+                # A proven pre-network failure retains this channel and Follow ID.
+                # Let operation-level CAS decide whether its prepared send can retry.
+                blocking_statuses = set()
         try:
             return await resolve_optional_forum_channel(
                 database=self.database,
@@ -322,7 +345,7 @@ class SubscribeCommunityCommandHandler:
                 selected_channel=request.channel,
                 desired_name=desired_name,
                 command_name="subscribe-community",
-                remote_subscription_blocking_statuses={"pending", "accepted"},
+                remote_subscription_blocking_statuses=blocking_statuses,
             )
         except ForumPlacementError as error:
             await request.interaction.response.send_message(

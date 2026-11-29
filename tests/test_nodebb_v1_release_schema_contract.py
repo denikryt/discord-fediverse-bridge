@@ -32,7 +32,7 @@ def _manifest(db: Path) -> dict[tuple[str, str], str]:
         }
 
 
-@pytest.mark.parametrize("source_schema", ["empty", "released_v0", "known_main_v0"])
+@pytest.mark.parametrize("source_schema", ["empty", "released_v0", "v1"])
 def test_versioned_database_matches_frozen_v2_schema(
     tmp_path: Path, source_schema: str
 ):
@@ -40,10 +40,7 @@ def test_versioned_database_matches_frozen_v2_schema(
     migrated = tmp_path / "migrated.sqlite"
     snapshot = tmp_path / "frozen.sqlite"
     if source_schema != "empty":
-        fixture = (
-            Path(__file__).parent / "fixtures" / "database"
-            / f"{source_schema}_schema.sql"
-        )
+        fixture = CURRENT_SQL.parent / ("v0.sql" if source_schema == "released_v0" else "v1.sql")
         with sqlite3.connect(migrated) as conn:
             conn.executescript(fixture.read_text())
     database = Database(f"sqlite:///{migrated}")

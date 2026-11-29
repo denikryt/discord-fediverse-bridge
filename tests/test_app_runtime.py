@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from src.db import Database as RealDatabase
 from src.app import build_runtime
 from src.config import Settings
 from src.discord_message_mutations import DiscordMessageMutationHandler
@@ -263,10 +264,11 @@ def test_partial_startup_failure_after_database_closes_database_and_lease(
             """Record release of the shared deployment lease."""
             close_order.append("lease")
 
-    class FakeDatabase:
+    class FakeDatabase(RealDatabase):
         """Fail immediately after the database owner is constructed."""
 
         def __init__(self, _url: str) -> None:
+            super().__init__(_url)
             close_order.append("database-open")
 
         def create_all(self) -> None:
@@ -278,11 +280,12 @@ def test_partial_startup_failure_after_database_closes_database_and_lease(
 
         def close(self) -> None:
             """Record disposal of the partially opened database owner."""
+            super().close()
             close_order.append("database")
 
     monkeypatch.setattr(app, "Database", FakeDatabase)
 
-    with pytest.raises(RuntimeError, match="migration failed"):
+    with pytest.raises(RuntimeError, match="read-only admission"):
         app._build_live_runtime(_settings(tmp_path), FakeLease())
 
     assert close_order == ["database-open", "database", "lease"]
@@ -303,10 +306,11 @@ def test_partial_startup_failure_after_gateway_closes_gateway_database_and_lease
             """Record lease release."""
             close_order.append("lease")
 
-    class FakeDatabase:
+    class FakeDatabase(RealDatabase):
         """Provide only the database surface needed before gateway construction."""
 
         def __init__(self, _url: str) -> None:
+            super().__init__(_url)
             close_order.append("database-open")
             self.bridge_policy_entries = object()
 
@@ -318,6 +322,7 @@ def test_partial_startup_failure_after_gateway_closes_gateway_database_and_lease
 
         def close(self) -> None:
             """Record database disposal."""
+            super().close()
             close_order.append("database")
 
     class FakeGateway:
@@ -336,6 +341,9 @@ def test_partial_startup_failure_after_gateway_closes_gateway_database_and_lease
         def __init__(self, _settings: object) -> None:
             raise RuntimeError("oauth failed")
 
+    prepared = RealDatabase(_settings(tmp_path).database_url)
+    prepared.migrate()
+    prepared.close()
     monkeypatch.setattr(app, "Database", FakeDatabase)
     monkeypatch.setattr(app, "BridgeActorKeyBootstrap", lambda **_kwargs: Mock(ensure=Mock()))
     monkeypatch.setattr(app, "FedifyGatewayClient", FakeGateway)
@@ -390,6 +398,9 @@ async def test_partial_startup_validation_failure_closes_complete_runtime_graph(
             close_order.append("oauth")
             await super().close()
 
+    prepared = RealDatabase(_settings(tmp_path).database_url)
+    prepared.migrate()
+    prepared.close()
     monkeypatch.setattr(app, "Database", TrackingDatabase)
     monkeypatch.setattr(app, "FedifyGatewayClient", TrackingGateway)
     monkeypatch.setattr(app, "DiscordOAuthClient", TrackingOAuth)

@@ -1,0 +1,49 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install locked test dependencies
+        run: |
+          python -m pip install uv==0.13.9
+          uv sync --frozen --extra dev
+      - name: Run bridge and discordops scenarios
+        run: uv run --frozen --extra dev python -m pytest -q
+
+  gateway:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fedify-gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: fedify-gateway/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Gateway contract tests validate events against the real Python schema.
+      # Each job has its own filesystem and must create the root .venv itself.
+      - name: Install locked bridge dependencies for contract tests
+        working-directory: .
+        run: |
+          python -m pip install uv==0.13.9
+          uv sync --frozen
+      - run: npm ci
+      - run: npm test

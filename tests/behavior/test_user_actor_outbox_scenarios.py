@@ -16,7 +16,7 @@ from src.models import PublishedActivityObject
 def _database(tmp_path: Path) -> tuple[Database, object]:
     """Create one registered user in the real file-backed database."""
     database = Database(f"sqlite:///{tmp_path / 'bridge.db'}")
-    database.create_all()
+    # Fresh SQLite sources use the versioned bootstrap path.
     database.migrate()
     user = database.users.create_user(
         discord_user_id="1",
@@ -99,13 +99,13 @@ def test_outbox_query_plan_uses_stage9_composite_index(tmp_path: Path) -> None:
     assert any("ix_published_objects_user_outbox" in str(row) for row in plan)
 
 
-def test_stage8_schema_upgrade_installs_outbox_index(tmp_path: Path) -> None:
-    """An existing current-schema table gains the Stage 9 index without data loss."""
+def test_current_schema_restart_preserves_outbox_index_and_rows(tmp_path: Path) -> None:
+    """A populated current database retains its outbox index and rows on restart."""
     path = tmp_path / "legacy.db"
     database = Database(f"sqlite:///{path}")
-    database.create_all()
+    database.migrate()
     with database.engine.begin() as connection:
-        connection.execute(text("DROP INDEX ix_published_objects_user_outbox"))
+        # The current schema must retain its outbox index across restart.
         connection.execute(
             text(
                 "INSERT INTO published_activity_objects "

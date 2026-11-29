@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
+import subprocess
+import tomllib
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -95,6 +101,97 @@ def test_dockerfiles_use_non_root_users_version_and_exec_commands() -> None:
         in gateway_dockerfile
     )
     assert "EXPOSE 3000" in gateway_dockerfile
+
+
+def _locked_versions(path: str, names: tuple[str, ...]) -> dict[str, str]:
+    """Read selected pinned distributions from a project's uv.lock file."""
+    with (ROOT / path).open("rb") as stream:
+        lock = tomllib.load(stream)
+    packages = {
+        package["name"]: package["version"]
+        for package in lock["package"]
+        if "version" in package
+    }
+    return {name: packages[name] for name in names}
+
+
+def _build_and_read_versions(
+    *,
+    dockerfile: str,
+    image: str,
+    python: str,
+    modules: tuple[str, ...],
+    names: tuple[str, ...],
+) -> dict[str, str]:
+    """Build a release-layout image and read its actual installed packages."""
+    try:
+        built = subprocess.run(
+            ["docker", "build", "--tag", image, "--file", dockerfile, "."],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        assert built.returncode == 0, (built.stdout + built.stderr)[-4000:]
+        # Imports prove the image contains the local application modules as
+        # well as the pinned distributions; no service or network is started.
+        script = (
+            "import importlib.metadata,json," + ",".join(modules)
+            + "; names=" + repr(names)
+            + "; print(json.dumps({name:importlib.metadata.version(name) for name in names}))"
+        )
+        observed = subprocess.check_output(
+            ["docker", "run", "--rm", "--network=none", image, python, "-c", script],
+            cwd=ROOT,
+            text=True,
+        )
+        return json.loads(observed)
+    finally:
+        subprocess.run(["docker", "image", "rm", image], cwd=ROOT, capture_output=True)
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_DOCKER_LOCK_TEST") != "1",
+    reason="Run explicitly when Docker is available",
+)
+def test_built_bridge_image_uses_locked_python_runtime_versions() -> None:
+    """A Docker build must install the exact runtime versions recorded in uv.lock."""
+    names = (
+        "aiohttp", "alembic", "discord-py", "fastapi", "httpx", "pillow",
+        "pydantic-settings", "sqlalchemy", "uvicorn",
+    )
+    expected = _locked_versions("uv.lock", names)
+    expected["discord-lemmy-bridge"] = _read("VERSION").strip()
+    with (ROOT / "vendor/discordops/pyproject.toml").open("rb") as stream:
+        expected["discordops"] = tomllib.load(stream)["project"]["version"]
+    observed = _build_and_read_versions(
+        dockerfile="Dockerfile",
+        image=f"discord-fediverse-bridge-lock-test:{os.getpid()}",
+        python="python",
+        modules=("src.app", "discordops"),
+        names=tuple(expected),
+    )
+    assert observed == expected
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_DOCKER_LOCK_TEST") != "1",
+    reason="Run explicitly when Docker is available",
+)
+def test_built_gateway_image_uses_locked_python_runtime_versions() -> None:
+    """The gateway's Python helper must use versions from its Python 3.11 lock."""
+    names = (
+        "pydantic", "pydantic-core", "annotated-types",
+        "typing-extensions", "typing-inspection",
+    )
+    expected = _locked_versions("fedify-gateway/uv.lock", names)
+    observed = _build_and_read_versions(
+        dockerfile="fedify-gateway/Dockerfile",
+        image=f"discord-fediverse-gateway-lock-test:{os.getpid()}",
+        python="/app/.venv/bin/python",
+        modules=("pydantic",),
+        names=names,
+    )
+    assert observed == expected
 
 
 def test_dockerignore_excludes_local_secrets_and_generated_state() -> None:

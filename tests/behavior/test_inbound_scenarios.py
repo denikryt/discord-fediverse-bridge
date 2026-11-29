@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from src.activitypub_handlers import dispatch_activitypub_event
 from src.activitypub_models import ActivityPubEvent
@@ -16,13 +17,14 @@ from src.community_sync.runtime import CommunityRuntime
 from src.db import Database
 from src.content_publish_service import ContentPublishService
 from src.http_api import create_http_app
+from src.models import CommunityDiscordTargetClaim
 from tests_constants import BRIDGE_HOST_DOMAIN, LEMMY_EXAMPLE_DOMAIN
 
 
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite repository for inbound behavior scenarios."""
     database = Database(f"sqlite:///{tmp_path / 'behavior-inbound.db'}")
-    database.create_all()
+    database.migrate()
     return database
 
 
@@ -69,7 +71,8 @@ def _accepted_subscription_for_channel(database: Database, *, channel_id: int) -
     )
 
 
-def _post_event(*, object_id: str, delivery_id: str | None = None) -> ActivityPubEvent:
+def _post_event(*, object_id: str, delivery_id: str | None = None,
+                actor_id: str | None = None) -> ActivityPubEvent:
     """Build one normalized inbound post event used across inbound scenarios."""
     return ActivityPubEvent.model_validate(
         {
@@ -78,7 +81,7 @@ def _post_event(*, object_id: str, delivery_id: str | None = None) -> ActivityPu
             or f"https://{LEMMY_EXAMPLE_DOMAIN}/activities/create/post/1",
             "occurred_at": "2026-05-08T10:00:00Z",
             "community_actor_id": f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers",
-            "actor_id": f"https://{LEMMY_EXAMPLE_DOMAIN}/u/alice",
+            "actor_id": actor_id or f"https://{LEMMY_EXAMPLE_DOMAIN}/u/alice",
             "object": {
                 "ap_id": object_id,
                 "kind": "post",
@@ -486,7 +489,13 @@ async def test_discord_originated_echo_is_skipped_without_creating_duplicate(
         bridge_policy_service=build_test_policy_service(database),
     )
 
-    result = await dispatch_activitypub_event(_post_event(object_id=object_id), runtime)
+    result = await dispatch_activitypub_event(
+        _post_event(
+            object_id=object_id,
+            actor_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice",
+        ),
+        runtime,
+    )
 
     assert result.status == "skipped"
     assert result.detail == "discord-originated echo"
@@ -576,10 +585,10 @@ def test_comment_before_parent_mapping_becomes_deferred_then_retries_processed(
     assert message_group is not None
 
 
-def test_discord_target_failure_marks_inbound_receipt_failed(
+def test_ambiguous_discord_create_retains_unknown_target_without_repost(
     tmp_path: Path,
 ) -> None:
-    """A Discord-side failure must not leave a false processed inbound receipt."""
+    """A lost Discord response retains an unknown claim and suppresses reposts."""
     database = _database(tmp_path)
     _accepted_subscription(database)
     bot = SimpleNamespace(
@@ -614,8 +623,19 @@ def test_discord_target_failure_marks_inbound_receipt_failed(
         json=event.model_dump(mode="json"),
     )
     receipt = database.event_receipts.get_event_receipt(event.delivery_id)
+    repeat = client.post(
+        "/internal/activitypub/events",
+        headers=_event_headers(event.delivery_id),
+        json=event.model_dump(mode="json"),
+    )
+    with database.session() as session:
+        claims = list(session.scalars(select(CommunityDiscordTargetClaim)))
 
-    assert response.status_code == 500
+    assert response.status_code == 200
+    assert response.json()["status"] == "skipped"
     assert receipt is not None
-    assert receipt.status == "failed"
-    assert receipt.outcome == "processing_failed"
+    assert receipt.status == "skipped"
+    assert len(claims) == 1
+    assert claims[0].status == "unknown"
+    assert repeat.json()["status"] == "duplicate"
+    bot.fetch_forum_channel.return_value.create_thread.assert_awaited_once()

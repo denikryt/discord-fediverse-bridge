@@ -12,6 +12,9 @@ Discord MessageReference is forwarded to the mirror thread.
 from __future__ import annotations
 from support.runtime import build_test_policy_service
 
+from datetime import datetime, timezone
+from support.db import add_accepted_subscription
+from support.gateway import build_gateway_mock
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -36,23 +39,13 @@ COMMUNITY_ACTOR_URL = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers"
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite database for Phase 4 reply-preservation tests."""
     database = Database(f"sqlite:///{tmp_path / 'phase4-reply.db'}")
-    database.create_all()
+    database.migrate()
     return database
 
 
 def _accepted_subscription(database: Database, *, channel_id: int) -> None:
-    """Insert one accepted community subscription for the shared hackers community."""
-    database.remote_subscriptions.create_subscription(
-        discord_channel_id=channel_id,
-        discord_guild_id=1,
-        lemmy_community_actor_id=COMMUNITY_ACTOR_URL,
-        lemmy_community_name="hackers",
-        lemmy_community_id=42,
-        community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-        community_inbox_url=f"{COMMUNITY_ACTOR_URL}/inbox",
-        follow_activity_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/services/bridge/activities/follow/{channel_id}",
-        status="accepted",
-    )
+    """Prepare a consistent accepted Group Follow and channel binding."""
+    add_accepted_subscription(database, channel_id=channel_id)
 
 
 def _registered_user(database: Database) -> None:
@@ -75,16 +68,8 @@ def _publish_gateway(
     activity_id: str | None = None,
     object_id: str | None = None,
 ) -> AsyncMock:
-    """Build a mocked FedifyGatewayClient that returns a valid PublishContentResult."""
-    gateway = AsyncMock()
-    gateway.publish_content.return_value = PublishContentResult(
-        activity_id=activity_id
-        or f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/activities/create/comments/1",
-        object_id=object_id
-        or f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/comments/1",
-        community_actor_url=COMMUNITY_ACTOR_URL,
-    )
-    return gateway
+    """Render canonical remote Creates at the external gateway boundary."""
+    return build_gateway_mock(activity_id=activity_id, object_id=object_id)
 
 
 def _publish_service(database: Database, gateway: AsyncMock) -> ContentPublishService:
@@ -133,6 +118,7 @@ def _fake_message(
     )
     return SimpleNamespace(
         id=message_id,
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
         content="hello from inside the thread",
         author=author,
         channel=channel,
@@ -260,7 +246,8 @@ async def test_phase4_root_message_mirrored_flat(tmp_path: Path) -> None:
     message_group = database.discord_fanout_groups.get_message_group_by_source_message(
         400
     )
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted is True
     assert message_group is not None
     # Root message: no parent message group.
     assert message_group.parent_message_group_id is None
@@ -319,7 +306,8 @@ async def test_phase4_reply_to_starter_references_mirror_starter(
     message_group = database.discord_fanout_groups.get_message_group_by_source_message(
         400
     )
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted is True
     assert message_group is not None
     # Starter reply: parent_message_group_id is None (starter is not a message group).
     assert message_group.parent_message_group_id is None
@@ -405,7 +393,8 @@ async def test_phase4_reply_to_mirrored_message_references_mirror_delivery(
     result = await runtime.handle_discord_message(message=message)
 
     new_group = database.discord_fanout_groups.get_message_group_by_source_message(401)
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted is True
     assert new_group is not None
     # parent_message_group_id must point to M (the prior group).
     assert new_group.parent_message_group_id == prior_group.id
@@ -457,7 +446,8 @@ async def test_phase4_reply_to_unknown_message_mirrored_flat(tmp_path: Path) -> 
     message_group = database.discord_fanout_groups.get_message_group_by_source_message(
         400
     )
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted is True
     assert message_group is not None
     # Unknown reference: parent_message_group_id stays None.
     assert message_group.parent_message_group_id is None
@@ -540,7 +530,8 @@ async def test_phase4_reply_db_consistency_mirror_delivery_recorded(
     result = await runtime.handle_discord_message(message=message)
 
     new_group = database.discord_fanout_groups.get_message_group_by_source_message(401)
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted is True
     assert new_group is not None
     assert new_group.parent_message_group_id == prior_group.id
 

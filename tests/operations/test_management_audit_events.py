@@ -97,9 +97,10 @@ def test_clean_database_and_migration_create_management_audit_table(
 ) -> None:
     """Clean schema and migration-only paths both create the audit table."""
     clean = build_database(tmp_path, "audit-clean.db")
-    existing = build_database(tmp_path, "audit-existing.db")
-    with existing.session() as session:
-        session.execute(text("DROP TABLE management_audit_events"))
+    from support.schema_snapshots import create_schema_database
+    path = tmp_path / "audit-existing.db"
+    create_schema_database(path, 0)
+    existing = Database(f"sqlite:///{path}")
     existing.migrate()
 
     with clean.session() as session:

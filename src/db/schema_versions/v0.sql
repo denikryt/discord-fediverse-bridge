@@ -1,4 +1,5 @@
--- Generated from Stage 4 commit 722a26a7d9ac7d23f1bdb3d963987ae5761af370 via Database.create_all()+migrate().
+-- Generated from v0.1.0 (8ab4403e9c6180dff91c6c8c1b56ce04f942ca1d) ORM on empty SQLite.
+-- Immutable tagged-release source for the v0 -> v1 -> v2 migration chain.
 BEGIN TRANSACTION;
 CREATE TABLE activitypub_event_receipts (
 	id INTEGER NOT NULL,
@@ -345,24 +346,6 @@ CREATE TABLE post_links (
 	UNIQUE (lemmy_post_id, discord_forum_channel_id),
 	UNIQUE (discord_forum_thread_id)
 );
-CREATE TABLE profile_media_assets (
-	id INTEGER NOT NULL,
-	public_id VARCHAR(64) NOT NULL,
-	storage_key VARCHAR(255) NOT NULL,
-	media_kind VARCHAR(16) NOT NULL,
-	content_type VARCHAR(64) NOT NULL,
-	byte_size INTEGER NOT NULL,
-	width INTEGER NOT NULL,
-	height INTEGER NOT NULL,
-	sha256_hex VARCHAR(64) NOT NULL,
-	created_at DATETIME NOT NULL,
-	PRIMARY KEY (id),
-	UNIQUE (public_id),
-	UNIQUE (storage_key),
-	CONSTRAINT ck_profile_media_kind CHECK (media_kind IN ('avatar', 'header')),
-	CONSTRAINT ck_profile_media_byte_size CHECK (byte_size > 0),
-	CONSTRAINT ck_profile_media_dimensions CHECK (width > 0 AND height > 0)
-);
 CREATE TABLE published_activity_objects (
 	id INTEGER NOT NULL,
 	actor_username VARCHAR(255) NOT NULL,
@@ -423,114 +406,6 @@ CREATE TABLE remote_subscribers (
 	UNIQUE (local_community_id, remote_actor_id),
 	UNIQUE (follow_activity_id)
 );
-CREATE TABLE user_actor_follow_activity_ids (
-	id INTEGER NOT NULL,
-	follow_activity_id VARCHAR(512) NOT NULL,
-	user_id INTEGER NOT NULL,
-	remote_actor_id VARCHAR(512) NOT NULL,
-	first_seen_at DATETIME NOT NULL,
-	PRIMARY KEY (id),
-	UNIQUE (follow_activity_id),
-	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-);
-CREATE TABLE user_actor_followers (
-	id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-	user_id INTEGER NOT NULL,
-	remote_actor_id VARCHAR(512) NOT NULL,
-	remote_inbox_url VARCHAR(512) NOT NULL,
-	remote_shared_inbox_url VARCHAR(512),
-	follow_activity_id VARCHAR(512) NOT NULL,
-	status VARCHAR(32) NOT NULL,
-	owner_notification_state VARCHAR(32) NOT NULL,
-	owner_notification_attempted_at DATETIME,
-	created_at DATETIME NOT NULL,
-	updated_at DATETIME NOT NULL,
-	UNIQUE (user_id, remote_actor_id),
-	CONSTRAINT ck_user_actor_follower_status CHECK (status = 'accepted'),
-	CONSTRAINT ck_user_actor_follower_notification_state CHECK (owner_notification_state IN ('pending', 'attempted')),
-	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-);
-CREATE TABLE user_actor_outbound_deliveries (
-	id INTEGER NOT NULL,
-	source_id INTEGER NOT NULL,
-	target_endpoint_url VARCHAR(512) NOT NULL,
-	status VARCHAR(32) NOT NULL,
-	claim_token VARCHAR(64),
-	claimed_at DATETIME,
-	attempt_count INTEGER NOT NULL,
-	last_attempted_at DATETIME,
-	delivered_at DATETIME,
-	last_error VARCHAR(512),
-	next_attempt_at DATETIME,
-	created_at DATETIME NOT NULL,
-	updated_at DATETIME NOT NULL,
-	PRIMARY KEY (id),
-	UNIQUE (source_id, target_endpoint_url),
-	CONSTRAINT ck_user_actor_delivery_status CHECK (status IN ('pending', 'sending', 'delivered', 'failed', 'ineligible', 'superseded')),
-	CONSTRAINT ck_user_actor_delivery_attempts CHECK (attempt_count >= 0),
-	CONSTRAINT ck_user_actor_delivery_endpoint_nonempty CHECK (length(target_endpoint_url) > 0),
-	FOREIGN KEY(source_id) REFERENCES user_actor_outbound_sources (id) ON DELETE CASCADE
-);
-CREATE TABLE user_actor_outbound_delivery_followers (
-	id INTEGER NOT NULL,
-	delivery_id INTEGER NOT NULL,
-	relationship_id_snapshot INTEGER NOT NULL,
-	remote_actor_id VARCHAR(512) NOT NULL,
-	snapshotted_endpoint_url VARCHAR(512) NOT NULL,
-	PRIMARY KEY (id),
-	UNIQUE (delivery_id, relationship_id_snapshot),
-	FOREIGN KEY(delivery_id) REFERENCES user_actor_outbound_deliveries (id) ON DELETE CASCADE
-);
-CREATE TABLE user_actor_outbound_source_media (
-	id INTEGER NOT NULL,
-	source_id INTEGER NOT NULL,
-	media_asset_id INTEGER NOT NULL,
-	slot_kind VARCHAR(16) NOT NULL,
-	PRIMARY KEY (id),
-	UNIQUE (source_id, slot_kind),
-	CONSTRAINT ck_user_actor_source_media_slot CHECK (slot_kind IN ('avatar', 'header')),
-	FOREIGN KEY(source_id) REFERENCES user_actor_outbound_sources (id) ON DELETE CASCADE,
-	FOREIGN KEY(media_asset_id) REFERENCES profile_media_assets (id) ON DELETE RESTRICT
-);
-CREATE TABLE user_actor_outbound_sources (
-	id INTEGER NOT NULL,
-	user_id INTEGER NOT NULL,
-	source_kind VARCHAR(32) NOT NULL,
-	logical_version INTEGER NOT NULL,
-	activity_id VARCHAR(512) NOT NULL,
-	profile_snapshot_json VARCHAR NOT NULL,
-	activity_json VARCHAR,
-	state VARCHAR(32) NOT NULL,
-	render_attempt_count INTEGER NOT NULL,
-	last_render_attempted_at DATETIME,
-	last_error VARCHAR(512),
-	next_attempt_at DATETIME,
-	created_at DATETIME NOT NULL,
-	updated_at DATETIME NOT NULL,
-	PRIMARY KEY (id),
-	UNIQUE (user_id, source_kind, logical_version),
-	UNIQUE (activity_id),
-	CONSTRAINT ck_user_actor_source_version CHECK (logical_version >= 1),
-	CONSTRAINT ck_user_actor_source_snapshot_nonempty CHECK (length(profile_snapshot_json) > 0),
-	CONSTRAINT ck_user_actor_source_kind CHECK (source_kind = 'profile_update'),
-	CONSTRAINT ck_user_actor_source_state CHECK (state IN ('render_pending', 'ready', 'render_failed')),
-	CONSTRAINT ck_user_actor_source_render_attempts CHECK (render_attempt_count >= 0),
-	CONSTRAINT ck_user_actor_source_activity_state CHECK ((state = 'ready' AND activity_json IS NOT NULL) OR (state != 'ready' AND activity_json IS NULL)),
-	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-);
-CREATE TABLE user_profile_fields (
-	id INTEGER NOT NULL,
-	user_id INTEGER NOT NULL,
-	position INTEGER NOT NULL,
-	name VARCHAR(255) NOT NULL,
-	value VARCHAR(255) NOT NULL,
-	created_at DATETIME NOT NULL,
-	updated_at DATETIME NOT NULL,
-	PRIMARY KEY (id),
-	UNIQUE (user_id, position),
-	CONSTRAINT ck_user_profile_field_position CHECK (position >= 0 AND position <= 3),
-	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
-);
 CREATE TABLE users (
 	id INTEGER NOT NULL,
 	discord_user_id VARCHAR(64) NOT NULL,
@@ -541,62 +416,25 @@ CREATE TABLE users (
 	followers_url VARCHAR(512) NOT NULL,
 	public_key_pem VARCHAR NOT NULL,
 	private_key_pem VARCHAR NOT NULL,
-	display_name VARCHAR(30),
-	summary VARCHAR(500),
-	avatar_media_id INTEGER,
-	header_media_id INTEGER,
-	profile_version INTEGER NOT NULL,
 	created_at DATETIME NOT NULL,
 	updated_at DATETIME NOT NULL,
 	PRIMARY KEY (id),
 	UNIQUE (discord_user_id),
 	UNIQUE (activitypub_username),
-	UNIQUE (actor_url),
-	FOREIGN KEY(avatar_media_id) REFERENCES profile_media_assets (id) ON DELETE RESTRICT,
-	FOREIGN KEY(header_media_id) REFERENCES profile_media_assets (id) ON DELETE RESTRICT
+	UNIQUE (actor_url)
 );
 CREATE INDEX ix_community_actor_bans_target_discord_user_id ON community_actor_bans (target_discord_user_id);
-CREATE INDEX ix_bridge_policy_entries_status ON bridge_policy_entries (status);
-CREATE INDEX ix_bridge_policy_entries_normalized_subject ON bridge_policy_entries (normalized_subject);
 CREATE INDEX ix_bridge_policy_entries_policy_type ON bridge_policy_entries (policy_type);
-CREATE INDEX ix_management_audit_events_reason_code ON management_audit_events (reason_code);
-CREATE INDEX ix_management_audit_events_local_community_id ON management_audit_events (local_community_id);
+CREATE INDEX ix_bridge_policy_entries_normalized_subject ON bridge_policy_entries (normalized_subject);
+CREATE INDEX ix_bridge_policy_entries_status ON bridge_policy_entries (status);
 CREATE INDEX ix_management_audit_events_actor_discord_user_id ON management_audit_events (actor_discord_user_id);
 CREATE INDEX ix_management_audit_events_target_id ON management_audit_events (target_id);
-CREATE INDEX ix_management_audit_events_target_type ON management_audit_events (target_type);
-CREATE INDEX ix_management_audit_events_result ON management_audit_events (result);
-CREATE INDEX ix_management_audit_events_action ON management_audit_events (action);
 CREATE INDEX ix_management_audit_events_created_at ON management_audit_events (created_at);
-CREATE INDEX ix_user_actor_followers_collection ON user_actor_followers (user_id, status, id);
-CREATE INDEX ix_user_actor_follow_activity_owner ON user_actor_follow_activity_ids (user_id, remote_actor_id);
-CREATE INDEX ix_user_actor_sources_retry ON user_actor_outbound_sources (state, next_attempt_at, user_id, logical_version);
-CREATE INDEX ix_user_actor_deliveries_endpoint ON user_actor_outbound_deliveries (target_endpoint_url, status, source_id);
-CREATE INDEX ix_user_actor_deliveries_retry ON user_actor_outbound_deliveries (status, next_attempt_at, claimed_at);
-CREATE INDEX ix_user_actor_source_media_asset ON user_actor_outbound_source_media (media_asset_id, source_id);
-CREATE INDEX ix_user_actor_delivery_followers_relationship ON user_actor_outbound_delivery_followers (relationship_id_snapshot, delivery_id);
-CREATE TRIGGER users_avatar_media_kind_insert
-        BEFORE INSERT ON users WHEN NEW.avatar_media_id IS NOT NULL
-        BEGIN
-          SELECT CASE WHEN (SELECT media_kind FROM profile_media_assets WHERE id = NEW.avatar_media_id) != 'avatar'
-            THEN RAISE(ABORT, 'avatar_media_id must reference avatar media') END;
-        END;
-CREATE TRIGGER users_avatar_media_kind_update
-        BEFORE UPDATE OF avatar_media_id ON users WHEN NEW.avatar_media_id IS NOT NULL
-        BEGIN
-          SELECT CASE WHEN (SELECT media_kind FROM profile_media_assets WHERE id = NEW.avatar_media_id) != 'avatar'
-            THEN RAISE(ABORT, 'avatar_media_id must reference avatar media') END;
-        END;
-CREATE TRIGGER users_header_media_kind_insert
-        BEFORE INSERT ON users WHEN NEW.header_media_id IS NOT NULL
-        BEGIN
-          SELECT CASE WHEN (SELECT media_kind FROM profile_media_assets WHERE id = NEW.header_media_id) != 'header'
-            THEN RAISE(ABORT, 'header_media_id must reference header media') END;
-        END;
-CREATE TRIGGER users_header_media_kind_update
-        BEFORE UPDATE OF header_media_id ON users WHEN NEW.header_media_id IS NOT NULL
-        BEGIN
-          SELECT CASE WHEN (SELECT media_kind FROM profile_media_assets WHERE id = NEW.header_media_id) != 'header'
-            THEN RAISE(ABORT, 'header_media_id must reference header media') END;
-        END;
-DELETE FROM "sqlite_sequence";
+CREATE INDEX ix_management_audit_events_local_community_id ON management_audit_events (local_community_id);
+CREATE INDEX ix_management_audit_events_result ON management_audit_events (result);
+CREATE INDEX ix_management_audit_events_reason_code ON management_audit_events (reason_code);
+CREATE INDEX ix_management_audit_events_target_type ON management_audit_events (target_type);
+CREATE INDEX ix_management_audit_events_action ON management_audit_events (action);
 COMMIT;
+
+PRAGMA user_version = 0;

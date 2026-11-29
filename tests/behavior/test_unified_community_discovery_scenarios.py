@@ -18,7 +18,7 @@ from src.local_communities.service import LocalCommunityService
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite repository for discovery behavior scenarios."""
     database = Database(f"sqlite:///{tmp_path / 'behavior-community-discovery.db'}")
-    database.create_all()
+    database.migrate()
     return database
 
 
@@ -156,7 +156,7 @@ async def test_remote_bridge_handle_uses_remote_follow_path_without_numeric_id(
         fedify_origin="https://bot.example.com",
     )
     remote_actor_id = "https://remote.bridge.example/communities/local-news"
-    fedify_gateway.follow_community.return_value = SimpleNamespace(
+    fedify_gateway.prepare_community_follow.return_value = SimpleNamespace(
         community_actor_url=remote_actor_id,
         community_inbox_url=f"{remote_actor_id}/inbox",
         follow_activity_id="https://bot.example.com/activities/follow/1",
@@ -203,7 +203,8 @@ async def test_remote_bridge_handle_uses_remote_follow_path_without_numeric_id(
     assert subscription.lemmy_community_actor_id == remote_actor_id
     assert subscription.lemmy_community_id is None
     assert subscription.community_handle == "!local-news@remote.bridge.example"
-    fedify_gateway.follow_community.assert_awaited_once_with(remote_actor_id)
+    fedify_gateway.prepare_community_follow.assert_awaited_once_with(remote_actor_id)
+    fedify_gateway.send_prepared_community_follow.assert_awaited_once()
     send_call = interaction.response.send_message.await_args
     assert send_call.args == (
         "<@1234567890> subscribed <#12345> to **local-news@remote.bridge.example**. Waiting for federation acceptance.",

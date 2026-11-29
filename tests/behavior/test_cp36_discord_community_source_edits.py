@@ -32,9 +32,9 @@ from src.models import MessageMapping, PublishedActivityObject
 from src.runtime_ports import DiscordMutationContext
 
 GROUP = 'https://nodebb.example/category/2'
-ACTOR = 'https://bridge.example/users/alice'
+ACTOR = 'https://bridge.example/actors/users/alice'
 OBJECT = 'https://bridge.example/objects/posts/one'
-ACTIVITY = 'https://bridge.example/activities/create/one'
+ACTIVITY = 'https://bridge.example/actors/services/bridge/activities/create/one'
 EDITED = '2026-11-19T13:20:00+00:00'
 
 
@@ -133,7 +133,7 @@ class _LocalRuntime:
 def _setup(tmp_path: Path):
     """Seed the original Create, exact source starter and one bot mirror."""
     db = Database(f'sqlite:///{tmp_path / "starter.db"}')
-    db.create_all()
+    db.migrate()
     db.users.create_user(discord_user_id='4', activitypub_username='alice',
         actor_url=ACTOR, inbox_url=ACTOR+'/inbox', outbox_url=ACTOR+'/outbox',
         followers_url=ACTOR+'/followers', public_key_pem='test', private_key_pem='test')

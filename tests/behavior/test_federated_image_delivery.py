@@ -12,13 +12,13 @@ from sqlalchemy import select
 
 from src.models import CommunityDiscordTargetClaim, CommunityThreadGroup, CommunityMessageGroup, RemotePersonCommentPlacement
 from src.community_sync.group_view_mutations import GroupViewMutationService
-from tests.behavior import test_remote_person_comments as person_comment_scenarios
+from behavior import test_remote_person_comments as person_comment_scenarios
 from src.remote_person_comment_delivery import BotCommentTransport
 from src.community_sync.group_view_delivery import CommunityGroupViewDeliveryWorker
 from src.remote_person_webhooks import RemotePersonWebhookTransport
-from tests.behavior.test_cp39_community_delivery import _EditableThread, _EditableMessage, _FakeBot, _FakeForum, _Policy
-from tests.behavior import test_remote_person_discord_delivery as person_scenarios
-from tests.test_phase5_inbound_ap_shared_groups import (
+from behavior.test_cp39_community_delivery import _EditableThread, _EditableMessage, _FakeBot, _FakeForum, _Policy
+from behavior import test_remote_person_discord_delivery as person_scenarios
+from test_phase5_inbound_ap_shared_groups import (
     _database, _accepted_subscription, _community_runtime, _fake_bot,
     _fake_forum_channel, _fake_post_event, _fake_comment_event, _publish_gateway,
 )
@@ -397,7 +397,7 @@ async def test_community_mutation_during_image_download_is_fenced(tmp_path, monk
 @pytest.mark.asyncio
 async def test_nodebb_verified_note_html_and_markdown_reach_discord(tmp_path, monkeypatch, media_edge):
     """NodeBB Group Announce URI dereference preserves image-only HTML sources."""
-    from tests.behavior import test_nodebb_group_federation_scenarios as nodebb
+    from behavior import test_nodebb_group_federation_scenarios as nodebb
     from src.community_sync import nodebb_inbound
     db, runtime, forum, thread = nodebb._runtime(tmp_path)
     try:

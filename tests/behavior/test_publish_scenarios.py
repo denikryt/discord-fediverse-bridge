@@ -3,6 +3,9 @@
 from __future__ import annotations
 from support.runtime import build_test_policy_service
 
+from datetime import datetime, timezone
+from support.gateway import render_community_create
+from support.db import add_accepted_subscription
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -20,23 +23,13 @@ from tests_constants import BRIDGE_HOST_DOMAIN, LEMMY_EXAMPLE_DOMAIN
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite repository for outbound publish scenarios."""
     database = Database(f"sqlite:///{tmp_path / 'behavior-publish.db'}")
-    database.create_all()
+    database.migrate()
     return database
 
 
 def _accepted_subscription(database: Database) -> None:
-    """Seed one active channel subscription used by publish behavior tests."""
-    community_actor_url = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers"
-    database.remote_subscriptions.create_subscription(
-        discord_channel_id=100,
-        lemmy_community_actor_id=community_actor_url,
-        lemmy_community_name="hackers",
-        lemmy_community_id=42,
-        community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-        community_inbox_url=f"{community_actor_url}/inbox",
-        follow_activity_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/services/bridge/activities/follow/1",
-        status="accepted",
-    )
+    """Prepare verified Follow and its accepted channel destination."""
+    add_accepted_subscription(database, channel_id=100)
 
 
 def _registered_user(database: Database) -> None:
@@ -73,6 +66,7 @@ def _starter_message(*, author_id: int = 123) -> SimpleNamespace:
     """Return one fake starter message with the fields the service reads."""
     return SimpleNamespace(
         id=300,
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
         content="hello from discord",
         author=SimpleNamespace(id=author_id, display_name="Alice", name="alice"),
         reply=AsyncMock(),
@@ -94,6 +88,7 @@ def _thread_message(
     )
     return SimpleNamespace(
         id=message_id,
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
         content="hello comment",
         author=SimpleNamespace(id=author_id, display_name="Alice", name="alice"),
         channel=thread,
@@ -111,6 +106,7 @@ async def test_registered_user_with_accepted_subscription_publishes_thread_start
     _accepted_subscription(database)
     _registered_user(database)
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     fedify_gateway.publish_content.return_value = PublishContentResult(
         activity_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/activities/create/posts/1",
         object_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/posts/1",
@@ -125,14 +121,15 @@ async def test_registered_user_with_accepted_subscription_publishes_thread_start
     mapping = database.message_mappings.get_message_mapping_by_discord_message_id(300)
     stored_object = (
         database.activitypub_objects.get_published_activity_object_by_object_id(
-            f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/posts/1"
+            result.object_id
         )
     )
 
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted
     assert mapping is not None
     assert (
-        mapping.object_id == f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/posts/1"
+        mapping.object_id == result.object_id
     )
     assert stored_object is not None
     assert stored_object.kind == "post"
@@ -169,6 +166,7 @@ async def test_registered_user_with_accepted_subscription_publishes_thread_reply
         role="source",
     )
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     fedify_gateway.publish_content.return_value = PublishContentResult(
         activity_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/activities/create/comments/1",
         object_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/comments/1",
@@ -179,18 +177,19 @@ async def test_registered_user_with_accepted_subscription_publishes_thread_reply
     result = await service.publish_thread_message(
         message=_thread_message(thread=_thread()),
     )
+    post_object_url = result.object_id
     mapping = database.message_mappings.get_message_mapping_by_discord_message_id(301)
     stored_object = (
         database.activitypub_objects.get_published_activity_object_by_object_id(
-            f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/comments/1"
+            result.object_id
         )
     )
 
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted
     assert mapping is not None
     assert (
-        mapping.object_id
-        == f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/comments/1"
+        mapping.object_id == result.object_id
     )
     assert stored_object is not None
     assert stored_object.kind == "comment"
@@ -237,18 +236,8 @@ async def test_remote_subscription_reply_semantics_preserve_nested_and_unknown_f
         role="source",
     )
     fedify_gateway = AsyncMock()
-    fedify_gateway.publish_content.side_effect = [
-        PublishContentResult(
-            activity_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/activities/create/comments/1",
-            object_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/comments/1",
-            community_actor_url=f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers",
-        ),
-        PublishContentResult(
-            activity_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/activities/create/comments/2",
-            object_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/comments/2",
-            community_actor_url=f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers",
-        ),
-    ]
+    fedify_gateway.render_community_create.side_effect = render_community_create
+    fedify_gateway.render_community_create.side_effect = render_community_create
     service = _service(database, fedify_gateway)
 
     nested_result = await service.publish_thread_message(
@@ -262,10 +251,10 @@ async def test_remote_subscription_reply_semantics_preserve_nested_and_unknown_f
         ),
     )
 
-    assert nested_result.status == "published"
-    assert unknown_result.status == "published"
-    nested_request = fedify_gateway.publish_content.await_args_list[0].args[0]
-    unknown_request = fedify_gateway.publish_content.await_args_list[1].args[0]
+    assert nested_result.status == "queued"
+    assert unknown_result.status == "queued"
+    nested_request = fedify_gateway.render_community_create.await_args_list[0].args[0]
+    unknown_request = fedify_gateway.render_community_create.await_args_list[1].args[0]
     assert (
         nested_request.in_reply_to_object_id
         == f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/comments/0"
@@ -281,6 +270,7 @@ async def test_unregistered_user_message_is_not_federated_and_gets_register_repl
     database = _database(tmp_path)
     _accepted_subscription(database)
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     service = _service(database, fedify_gateway)
     starter_message = _starter_message(author_id=999)
 
@@ -306,6 +296,7 @@ async def test_registered_user_without_accepted_subscription_does_not_publish(
     database = _database(tmp_path)
     _registered_user(database)
     fedify_gateway = AsyncMock()
+    fedify_gateway.render_community_create.side_effect = render_community_create
     service = _service(database, fedify_gateway)
 
     result = await service.publish_thread_starter(
@@ -330,7 +321,8 @@ async def test_gateway_publish_failure_does_not_persist_false_success(
     _accepted_subscription(database)
     _registered_user(database)
     fedify_gateway = AsyncMock()
-    fedify_gateway.publish_content.side_effect = RuntimeError("boom")
+    fedify_gateway.render_community_create.side_effect = render_community_create
+    fedify_gateway.render_community_create.side_effect = RuntimeError("boom")
     service = _service(database, fedify_gateway)
 
     with pytest.raises(RuntimeError):

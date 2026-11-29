@@ -27,7 +27,7 @@ INBOX = "https://remote.example/actors/services/bridge/inbox"
 def _scenario(tmp_path: Path):
     """Create a public local community and a fake signed gateway boundary."""
     db = Database(f"sqlite:///{tmp_path / 'follow-generations.db'}")
-    db.create_all()
+    db.migrate()
     LocalCommunityService(
         database=db, base_url="https://bridge.example",
         keypair_generator=lambda: ("public-key", "private-key"),

@@ -42,7 +42,7 @@ const server = createServer(async (request, response) => {
     return;
   }
   if (path === "/internal/fedify/published-objects/resolve") {
-    response.end(JSON.stringify({ actor_username: "alice", actor_url: "https://bridge.example/actors/users/alice", community_actor_url: "https://bridge.example/actors/communities/test", activity_id: "https://bridge.example/actors/users/alice/activities/create/posts/1", object_id: "https://bridge.example/actors/users/alice/objects/posts/1", kind: "post", title: "Title", body_markdown: "Body", in_reply_to_object_id: null, published_at: "2026-01-01T00:00:00+00:00", discord_channel_id: 1, discord_message_id: 2 }));
+    response.end(JSON.stringify({ actor_username: "alice", actor_url: "https://bridge.example/actors/users/alice", community_actor_url: "https://bridge.example/actors/communities/test", activity_id: "https://bridge.example/actors/users/alice/activities/create/posts/1", object_id: "https://bridge.example/actors/users/alice/objects/posts/1", kind: "post", title: "Title", direct_person_actor_ids: [], body_markdown: "Body", in_reply_to_object_id: null, published_at: "2026-01-01T00:00:00+00:00", discord_channel_id: 1, discord_message_id: 2 }));
     return;
   }
   if (path === "/internal/fedify/message-mappings/resolve") {

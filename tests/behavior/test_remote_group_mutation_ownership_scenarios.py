@@ -66,7 +66,7 @@ def _event(
 def _runtime(tmp_path: Path):
     """Persist one accepted Group and expose only fake Discord/network boundaries."""
     db = Database(f"sqlite:///{tmp_path / 'mutation.db'}")
-    db.create_all()
+    db.migrate()
     db.remote_subscriptions.create_subscription(
         discord_channel_id=100, lemmy_community_actor_id=GROUP,
         lemmy_community_name="topic", lemmy_community_id=None,

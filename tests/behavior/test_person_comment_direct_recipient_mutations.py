@@ -27,7 +27,7 @@ if importlib.util.find_spec("discord") is None:
 from src.content_sync.persistence import persist_publish_artifacts
 from src.db import Database
 from src.models import User, UserActorOutboundDelivery, UserActorOutboundSource
-from tests.behavior.test_person_direct_audience_contract import ACTOR, BOB, INBOX, ROOT, OBJECT, CREATE, activity
+from behavior.test_person_direct_audience_contract import ACTOR, BOB, INBOX, ROOT, OBJECT, CREATE, activity
 
 
 def canonical_update(request: dict, activity_id: str) -> dict:

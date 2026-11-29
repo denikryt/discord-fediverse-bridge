@@ -42,7 +42,7 @@ def _event(group: str, *, wire: str = WIRE) -> ActivityPubEvent:
 def test_a_and_b_each_have_an_independent_receipt_and_exact_wire_id(tmp_path):
     """A consumed delivery must not short-circuit the same signed wire ID for B."""
     db = Database(f"sqlite:///{tmp_path / 'scoped.db'}")
-    db.create_all()
+    db.migrate()
     runtime = SimpleNamespace(database=db)
     a, b = _event(GROUP_A), _event(GROUP_B)
     assert _begin_event_attempt(runtime, a) == (None, False)
@@ -62,7 +62,7 @@ def test_a_and_b_each_have_an_independent_receipt_and_exact_wire_id(tmp_path):
 def test_legacy_global_receipt_does_not_suppress_new_scoped_group(tmp_path):
     """An opaque historical delivery must not authorize or deny either new tenant."""
     db = Database(f"sqlite:///{tmp_path / 'legacy.db'}")
-    db.create_all()
+    db.migrate()
     db.event_receipts.create_event_receipt(
         delivery_id=WIRE, event_type="post.created", object_ap_id=OBJECT,
         status="processed",
@@ -85,7 +85,7 @@ def test_conflicting_group_scope_is_rejected_before_db_effects(tmp_path):
 def test_two_groups_can_hold_same_wire_id_but_duplicate_in_one_scope_cannot(tmp_path):
     """The two v1 partial unique indexes enforce independent tenant identities."""
     db = Database(f"sqlite:///{tmp_path / 'duplicates.db'}")
-    db.create_all()
+    db.migrate()
     for group in (GROUP_A, GROUP_B):
         db.event_receipts.create_event_receipt(
             delivery_id=WIRE, event_type="post.created", object_ap_id=OBJECT,
@@ -105,7 +105,7 @@ def test_concurrent_duplicate_claim_has_one_winner_and_no_cross_scope_effect(tmp
     from threading import Barrier, Lock
 
     db = Database(f"sqlite:///{tmp_path / 'race.db'}")
-    db.create_all()
+    db.migrate()
     runtime = SimpleNamespace(database=db)
     barrier = Barrier(2, timeout=5)
     lock = Lock()
@@ -142,7 +142,7 @@ def test_concurrent_duplicate_claim_has_one_winner_and_no_cross_scope_effect(tmp
 def test_different_announce_ids_remain_distinct_wire_receipts(tmp_path):
     """Inner Create identity cannot replace distinct signed outer Announce IDs."""
     db = Database(f"sqlite:///{tmp_path / 'outer.db'}")
-    db.create_all()
+    db.migrate()
     runtime = SimpleNamespace(database=db)
     for wire in ("https://remote.example/announces/first", "https://remote.example/announces/second"):
         event = _event(GROUP_A, wire=wire)
@@ -157,7 +157,7 @@ def test_different_announce_ids_remain_distinct_wire_receipts(tmp_path):
 def test_global_follow_receipt_does_not_acquire_local_group_scope(tmp_path):
     """Non-content Follow identity remains one globally unique wire ID."""
     db = Database(f"sqlite:///{tmp_path / 'follow.db'}")
-    db.create_all()
+    db.migrate()
     db.event_receipts.create_event_receipt(
         delivery_id=WIRE, event_type="local.follow_requested", object_ap_id=WIRE,
         status="processed",
@@ -173,7 +173,7 @@ def test_http_admits_only_real_server_verified_local_group_before_receipt(tmp_pa
     from src.http_api import _validate_verified_local_group_destination
 
     db = Database(f"sqlite:///{tmp_path / 'admission.db'}")
-    db.create_all()
+    db.migrate()
     db.local_communities.create_local_community(
         discord_guild_id=10, discord_forum_channel_id=11,
         slug="a", display_name="a", summary=None, created_by_discord_user_id="12",

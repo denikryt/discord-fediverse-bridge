@@ -18,6 +18,7 @@ from src.community_sync.runtime import CommunityRuntime
 from src.db import Database
 from src.content_publish_service import ContentPublishService
 from src.fedify_gateway_client import PublishContentResult
+from src.fedify_gateway_client import FollowNotDispatchedError
 from src.http_api import create_http_app
 from src.registration_service import RegistrationService
 from tests_constants import (
@@ -58,7 +59,7 @@ class FakeDiscordOAuthClient:
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite repository for cross-stage scenarios."""
     database = Database(f"sqlite:///{tmp_path / 'behavior-cross-stage.db'}")
-    database.create_all()
+    database.migrate()
     return database
 
 
@@ -128,9 +129,44 @@ def _starter_message() -> SimpleNamespace:
     """Return one fake Discord starter message authored by the registered user."""
     return SimpleNamespace(
         id=300,
+        created_at=datetime(2026, 5, 19, 10, 0, tzinfo=UTC),
         content="hello from discord",
         author=SimpleNamespace(id=1234567890, display_name="Denchik", name="denchik"),
         reply=AsyncMock(),
+    )
+
+
+async def _render_community_create(request: object) -> SimpleNamespace:
+    """Return an exact canonical Create from the gateway's render boundary."""
+    actor = f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice"
+    public = "https://www.w3.org/ns/activitystreams#Public"
+    group = request.community_actor_url
+    object_json = {
+        "id": request.object_id,
+        "type": "Note" if request.software_profile == "nodebb" or request.kind == "comment" else "Page",
+        "attributedTo": actor,
+        "audience": group,
+        "to": [public, group],
+        "published": request.published_at,
+        "source": {"content": request.body_markdown, "mediaType": "text/markdown"},
+        "inReplyTo": request.in_reply_to_object_id,
+    }
+    if request.kind == "post":
+        object_json["name"] = request.title
+    if request.software_profile == "nodebb":
+        object_json["context"] = request.conversation_root_object_id
+    return SimpleNamespace(
+        activity_id=request.activity_id,
+        object_id=request.object_id,
+        published_at=request.published_at,
+        activity_json={
+            "id": request.activity_id,
+            "type": "Create",
+            "actor": actor,
+            "to": [public, group],
+            "cc": [actor, f"{actor}/followers"],
+            "object": object_json,
+        },
     )
 
 
@@ -155,7 +191,8 @@ def _echo_post_event(*, object_id: str, delivery_id: str) -> ActivityPubEvent:
             "delivery_id": delivery_id,
             "occurred_at": "2026-05-08T10:00:00Z",
             "community_actor_id": f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers",
-            "actor_id": f"https://{LEMMY_EXAMPLE_DOMAIN}/u/alice",
+            # A genuine loopback Create keeps the canonical local Person actor.
+            "actor_id": f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice",
             "object": {
                 "ap_id": object_id,
                 "kind": "post",
@@ -176,6 +213,7 @@ def _echo_post_event(*, object_id: str, delivery_id: str) -> ActivityPubEvent:
 @pytest.mark.asyncio
 async def test_register_subscribe_accept_publish_then_echo_is_suppressed(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     command_tree,
     interaction,
     forum_channel,
@@ -188,8 +226,15 @@ async def test_register_subscribe_accept_publish_then_echo_is_suppressed(
     _register_user(client, database, username="alice")
 
     community_actor_url = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers"
+    # The submit path revalidates autocomplete identities against Lemmy's API.
+    # Keep that network boundary deterministic while exercising the real command.
+    remote_client = AsyncMock()
+    remote_client.resolve_community.return_value = {
+        "actor_id": community_actor_url, "name": "hackers", "id": 777,
+    }
+    monkeypatch.setattr("src.commands.subscribe.LemmyClient", lambda _origin: remote_client)
     follow_activity_id = f"https://{BRIDGE_EXAMPLE_DOMAIN}/activities/follow/1"
-    fedify_gateway.follow_community.return_value = SimpleNamespace(
+    fedify_gateway.prepare_community_follow.return_value = SimpleNamespace(
         community_actor_url=community_actor_url,
         community_inbox_url=f"{community_actor_url}/inbox",
         follow_activity_id=follow_activity_id,
@@ -211,7 +256,7 @@ async def test_register_subscribe_accept_publish_then_echo_is_suppressed(
     pending_subscription = database.remote_subscriptions.get_subscription_by_channel(
         forum_channel.id
     )
-    assert pending_subscription is not None
+    assert pending_subscription is not None, interaction.response.send_message.await_args_list
     assert pending_subscription.status == "pending"
 
     follow_result = await dispatch_activitypub_event(
@@ -232,6 +277,8 @@ async def test_register_subscribe_accept_publish_then_echo_is_suppressed(
     assert accepted_subscription.status == "accepted"
 
     publish_gateway = AsyncMock()
+    # Local admission persists the rendered Create before the delivery worker sends it.
+    publish_gateway.render_community_create.side_effect = _render_community_create
     publish_gateway.publish_content.return_value = PublishContentResult(
         activity_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/activities/create/posts/1",
         object_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/posts/1",
@@ -274,7 +321,7 @@ async def test_register_subscribe_accept_publish_then_echo_is_suppressed(
         echo_runtime,
     )
 
-    assert publish_result.status == "published"
+    assert publish_result.status == "queued", publish_result.reason
     assert echo_result.status == "skipped"
     assert echo_result.detail == "discord-originated echo"
     echo_runtime.bot.fetch_forum_channel.assert_not_awaited()
@@ -349,15 +396,16 @@ async def test_lemmy_announce_of_local_post_is_suppressed_via_actor_check(
 
 
 @pytest.mark.asyncio
-async def test_failed_subscribe_retry_then_accept_allows_publish(
+async def test_unsent_subscribe_retry_then_accept_allows_publish(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     command_tree,
     interaction,
     forum_channel,
     lemmy,
     fedify_gateway,
 ) -> None:
-    """A failed subscribe retry should recover into accepted state and enable publish."""
+    """A proven unsent Follow retries with its original ID and enables publish."""
     database = _database(tmp_path)
     database.users.create_user(
         discord_user_id="1234567890",
@@ -371,6 +419,12 @@ async def test_failed_subscribe_retry_then_accept_allows_publish(
     )
 
     community_actor_url = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers"
+    # Retries still revalidate the selected remote actor at the HTTP boundary.
+    remote_client = AsyncMock()
+    remote_client.resolve_community.return_value = {
+        "actor_id": community_actor_url, "name": "hackers", "id": 777,
+    }
+    monkeypatch.setattr("src.commands.subscribe.LemmyClient", lambda _origin: remote_client)
     subscribe.register(
         command_tree,
         database,
@@ -380,27 +434,29 @@ async def test_failed_subscribe_retry_then_accept_allows_publish(
     )
     subscribe_command = command_tree.commands["subscribe-community"]
 
-    fedify_gateway.follow_community.side_effect = RuntimeError("boom")
+    follow_activity_id = f"https://{BRIDGE_EXAMPLE_DOMAIN}/activities/follow/2"
+    fedify_gateway.prepare_community_follow.return_value = SimpleNamespace(
+        community_actor_url=community_actor_url,
+        community_inbox_url=f"{community_actor_url}/inbox",
+        follow_activity_id=follow_activity_id,
+    )
+    # This gateway exception proves no HTTP send began, so the same ID can retry.
+    fedify_gateway.send_prepared_community_follow.side_effect = FollowNotDispatchedError("signer unavailable")
     await subscribe_command.callback(
         interaction,
         community=f"{community_actor_url}|hackers|777",
         channel=forum_channel,
         instance_domain=f"https://{LEMMY_EXAMPLE_DOMAIN}",
     )
-    failed_subscription = database.remote_subscriptions.get_subscription_by_channel(
+    unsent_subscription = database.remote_subscriptions.get_subscription_by_channel(
         forum_channel.id
     )
-    assert failed_subscription is not None
-    assert failed_subscription.status == "failed"
+    assert unsent_subscription is not None, interaction.response.send_message.await_args_list
+    assert unsent_subscription.status == "pending"
+    assert unsent_subscription.follow_activity_id == follow_activity_id
 
     interaction.response.send_message.reset_mock()
-    fedify_gateway.follow_community.side_effect = None
-    follow_activity_id = f"https://{BRIDGE_EXAMPLE_DOMAIN}/activities/follow/2"
-    fedify_gateway.follow_community.return_value = SimpleNamespace(
-        community_actor_url=community_actor_url,
-        community_inbox_url=f"{community_actor_url}/inbox",
-        follow_activity_id=follow_activity_id,
-    )
+    fedify_gateway.send_prepared_community_follow.side_effect = None
     await subscribe_command.callback(
         interaction,
         community=f"{community_actor_url}|hackers|777",
@@ -412,6 +468,12 @@ async def test_failed_subscribe_retry_then_accept_allows_publish(
     )
     assert pending_subscription is not None
     assert pending_subscription.status == "pending"
+
+    assert fedify_gateway.send_prepared_community_follow.await_count == 2, (
+        fedify_gateway.send_prepared_community_follow.await_args_list,
+        database.bridge_actor_follows.get_bridge_actor_follow(community_actor_url).follow_dispatch_state,
+        interaction.response.send_message.await_args_list,
+    )
 
     await dispatch_activitypub_event(
         _follow_accept_event(follow_activity_id),
@@ -430,6 +492,7 @@ async def test_failed_subscribe_retry_then_accept_allows_publish(
     assert accepted_subscription.status == "accepted"
 
     publish_gateway = AsyncMock()
+    publish_gateway.render_community_create.side_effect = _render_community_create
     publish_gateway.publish_content.return_value = PublishContentResult(
         activity_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/activities/create/posts/2",
         object_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/posts/2",
@@ -448,5 +511,5 @@ async def test_failed_subscribe_retry_then_accept_allows_publish(
     )
     mapping = database.message_mappings.get_message_mapping_by_discord_message_id(300)
 
-    assert publish_result.status == "published"
+    assert publish_result.status == "queued", (publish_result.reason, database.bridge_actor_follows.get_bridge_actor_follow(community_actor_url).follow_dispatch_state)
     assert mapping is not None

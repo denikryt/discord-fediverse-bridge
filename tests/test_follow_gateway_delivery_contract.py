@@ -48,7 +48,7 @@ async def test_only_structured_pre_network_failure_unlocks_follow(
             await client.send_prepared_community_follow(FollowCommunityResult(
                 community_actor_url="https://nodebb.example/category/42",
                 community_inbox_url="https://nodebb.example/category/42/inbox",
-                follow_activity_id="https://bridge.example/activities/follow-42",
+                follow_activity_id="https://bridge.example/actors/services/bridge/activities/follow-42",
             ))
     finally:
         await client.close()
@@ -67,7 +67,7 @@ async def test_successful_gateway_response_means_synchronous_follow_http_complet
         await client.send_prepared_community_follow(FollowCommunityResult(
             community_actor_url="https://nodebb.example/category/42",
             community_inbox_url="https://nodebb.example/category/42/inbox",
-            follow_activity_id="https://bridge.example/activities/follow-42",
+            follow_activity_id="https://bridge.example/actors/services/bridge/activities/follow-42",
         ))
     finally:
         await client.close()

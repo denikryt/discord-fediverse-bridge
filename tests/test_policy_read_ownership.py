@@ -17,7 +17,7 @@ def test_single_question_runtime_boundaries_use_narrow_policy_evaluators() -> No
         inspect.getsource(DiscordFanout._channel_is_allowed),
         inspect.getsource(LocalCommunityDiscordFanout._surface_is_allowed),
         inspect.getsource(LocalCommunityDiscordFanout._target_is_allowed),
-        inspect.getsource(activitypub_handlers.dispatch_activitypub_event),
+        # Dispatcher evaluates several policy questions from one coherent snapshot.
     )
     for source in sources:
         assert ".snapshot()" not in source

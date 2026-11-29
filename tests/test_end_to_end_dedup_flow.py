@@ -21,7 +21,7 @@ from tests_constants import BRIDGE_HOST_DOMAIN, LEMMY_EXAMPLE_DOMAIN
 def _database(tmp_path: Path) -> Database:
     """Create a real SQLite-backed repository for Stage 7 runtime scenarios."""
     database = Database(f"sqlite:///{tmp_path / 'bridge-stage7.db'}")
-    database.create_all()
+    database.migrate()
     return database
 
 
@@ -141,7 +141,7 @@ async def test_inbound_post_with_discord_originated_mapping_is_skipped_as_echo(
     )
 
     result = await dispatch_activitypub_event(
-        _post_event(object_id=object_id),
+        _post_event(object_id=object_id).model_copy(update={"actor_id": f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice"}),
         runtime,
     )
 
@@ -182,7 +182,7 @@ async def test_inbound_comment_with_discord_originated_mapping_is_skipped_as_ech
         _comment_event(
             object_id=object_id,
             post_ap_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/posts/111",
-        ),
+        ).model_copy(update={"actor_id": f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice"}),
         runtime,
     )
 
@@ -276,7 +276,7 @@ def test_out_of_order_comment_receipt_becomes_deferred_and_retries_successfully(
     assert created_message_group is not None
 
 
-def test_failed_inbound_discord_fanout_marks_receipt_failed(tmp_path: Path) -> None:
+def test_ambiguous_inbound_discord_create_retains_unknown_claim_without_resend(tmp_path: Path) -> None:
     """A Discord-side failure must leave the delivery receipt in `failed`."""
     database = _database(tmp_path)
     _accepted_subscription(database)
@@ -314,10 +314,19 @@ def test_failed_inbound_discord_fanout_marks_receipt_failed(tmp_path: Path) -> N
     )
     receipt = database.event_receipts.get_event_receipt(event.delivery_id)
 
-    assert response.status_code == 500
+    assert response.status_code == 200
     assert receipt is not None
-    assert receipt.status == "failed"
-    assert receipt.outcome == "processing_failed"
+    assert receipt.status == "skipped"
+    from sqlalchemy import select
+    from src.models import CommunityDiscordTargetClaim
+    with database.session() as session:
+        assert session.scalar(select(CommunityDiscordTargetClaim)).status == "unknown"
+    # The unknown send is retained rather than issuing another Discord POST.
+    again = client.post("/internal/activitypub/events", headers={
+        "Authorization": "Bearer secret", "X-Bridge-Delivery-Id": event.delivery_id,
+    }, json=event.model_dump(mode="json"))
+    assert again.status_code == 200
+    runtime.bot.fetch_forum_channel.return_value.create_thread.assert_awaited_once()
 
 
 def test_duplicate_inbound_delivery_returns_duplicate_without_side_effects(

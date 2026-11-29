@@ -53,7 +53,7 @@ def _mutation_context() -> DiscordMutationContext:
 def _database(tmp_path, name: str) -> Database:
     """Create one migrated SQLite database for a runtime scenario."""
     database = Database(f"sqlite:///{tmp_path / name}")
-    database.create_all()
+    # Fresh SQLite sources enter through the versioned bootstrap path.
     database.migrate()
     return database
 
@@ -113,17 +113,19 @@ class _Gateway:
     async def render_personal_feed(self, request: object) -> RenderPersonalFeedResult:
         """Return one canonical Create(Note) result for persistence assertions."""
         self.requests.append(request)
-        actor_url = "https://bridge.example/actors/users/alice"
+        actor_url = f"https://bridge.example/actors/users/{request.actor_username}"
         ids = request.direct_person_actor_ids
         activity = {
+            "to": ["https://www.w3.org/ns/activitystreams#Public"],
             "cc": [actor_url, f"{actor_url}/followers", *ids],
             "id": request.activity_id,
             "type": "Create",
-            "actor": "https://bridge.example/actors/users/alice",
+            "actor": actor_url,
             "object": {
                 "id": request.object_id,
                 "type": "Note",
-                "attributedTo": "https://bridge.example/actors/users/alice",
+                "attributedTo": actor_url,
+                "to": ["https://www.w3.org/ns/activitystreams#Public"],
                 "cc": [f"{actor_url}/followers", *ids],
                 "content": request.body_markdown,
                 "inReplyTo": request.in_reply_to_object_id,

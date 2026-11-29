@@ -18,6 +18,7 @@ import type { GatewayContextData } from "../src/config.js";
 
 const TEST_ORIGIN = "https://discord-bridge.example.com/";
 const REMOTE_ORIGIN = "https://lemmy.example/";
+const REMOTE_GROUP = `${REMOTE_ORIGIN}c/hackers`;
 
 async function main(): Promise<void> {
   // Check the remote Group regression before older, independently failing
@@ -46,7 +47,8 @@ async function testDirectUpdateDeliversCommentUpdatedEvent(): Promise<void> {
       object: new Note({
         id: new URL(`${REMOTE_ORIGIN}comment/125`),
         attribution: new URL(`${REMOTE_ORIGIN}u/admin`),
-        audience: new URL(`${TEST_ORIGIN}actors/communities/hackers`),
+        // A remote Group uses the direct route; local Groups require inbox proof.
+        audience: new URL(REMOTE_GROUP),
         source: new Source({
           content: "Updated comment text",
           mediaType: "text/markdown",
@@ -80,7 +82,7 @@ async function testDirectDeleteDeliversCommentDeletedEvent(): Promise<void> {
       actor: new URL(`${REMOTE_ORIGIN}u/admin`),
       object: new URL(`${REMOTE_ORIGIN}comment/125`),
       tos: [new URL("https://www.w3.org/ns/activitystreams#Public")],
-      ccs: [new URL(`${TEST_ORIGIN}actors/communities/hackers`)],
+      ccs: [new URL(REMOTE_GROUP)],
     });
 
     await deliverDirectDeleteActivity(buildConfig(capture.url), activity);

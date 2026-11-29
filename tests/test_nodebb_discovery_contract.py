@@ -666,7 +666,7 @@ async def test_verified_candidate_allows_one_durable_follow_binding_after_submit
     monkeypatch.setattr(discovery, "probe_nodebb_origin", probe)
     monkeypatch.setattr(discovery, "resolve_nodebb_group", resolve)
     db = Database(f"sqlite:///{tmp_path / 'nodebb-candidate-follow.sqlite'}")
-    db.create_all()
+    db.migrate()
     try:
         for candidate in candidates:
             selected_value = f"nodebb:{candidate.actor_url}"
@@ -693,7 +693,7 @@ async def test_verified_candidate_allows_one_durable_follow_binding_after_submit
                 session,
                 community_actor_id=selected.actor_id,
                 community_inbox_url=f"{ORIGIN}/category/42/inbox",
-                follow_activity_id="https://bridge.example/activities/follow/one",
+                follow_activity_id="https://bridge.example/actors/services/bridge/activities/follow/one",
                 remote_software_profile=selected.remote_software,
                 discord_channel_id=100,
                 discord_guild_id=5,

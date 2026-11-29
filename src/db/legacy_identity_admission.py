@@ -1,7 +1,6 @@
-"""Read-only identity evidence for exact known-main and release-v0 SQLite.
+"""Read-only identity evidence for exact released-v0 SQLite.
 
-Source schema recognition alone cannot prove that the unversioned main
-instance has completed its one-time typed-actor cutover. This module compares
+Source schema recognition alone cannot prove the persisted actor namespace. This module compares
 all persisted local actor address families and rejects mixed/foreign owners
 rather than guessing from a single local URL.
 """
@@ -32,7 +31,7 @@ class LegacyIdentityEvidence:
     service_actor_changed: bool
 
 
-def inspect_known_main_identities(
+def inspect_legacy_identities(
     conn: Connection, config: Stage4IdentityMigrationConfig | None,
 ) -> LegacyIdentityEvidence:
     """Classify all local actor rows, refusing any mixed or unsupported states.
@@ -94,7 +93,7 @@ def inspect_known_main_identities(
 
     states = {typed for _table, _id, typed in identity_rows}
     if len(states) > 1:
-        raise RuntimeError("mixed unversioned main actor namespaces; manual backup review required")
+        raise RuntimeError("mixed legacy release actor namespaces; manual backup review required")
     has_follow = bool(conn.execute(text(
         "SELECT EXISTS(SELECT 1 FROM bridge_actor_follows)"
     )).scalar())

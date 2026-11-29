@@ -77,10 +77,16 @@ def _post_payload(
 ) -> dict[str, object]:
     """Build one inbound post payload in the gateway-to-Python contract."""
     return {
+        "source_activity_json": {
+            "id": delivery_id, "type": "Create", "actor": actor_id,
+            "object": {"id": "https://example.com/post/1", "type": "Page",
+                       "attributedTo": actor_id, "content": "spam content"},
+        },
         "event_type": "post.created",
         "delivery_id": delivery_id,
         "occurred_at": "2026-05-19T10:00:00Z",
         "community_actor_id": community_actor_id,
+        "verified_destination_group_actor_id": community_actor_id,
         "actor_id": actor_id,
         "object": {
             "ap_id": "https://example.com/post/1",
@@ -107,6 +113,7 @@ def _comment_payload(
         "delivery_id": delivery_id,
         "occurred_at": "2026-05-19T10:05:00Z",
         "community_actor_id": community_actor_id,
+        "verified_destination_group_actor_id": community_actor_id,
         "actor_id": actor_id,
         "object": {
             "ap_id": "https://example.com/comment/1",
@@ -201,7 +208,8 @@ def test_banned_actor_post_is_acked_and_skipped_before_discord_side_effects(
 
     response = _post_event(client, payload)
     receipt = runtime.database.event_receipts.get_event_receipt(
-        str(payload["delivery_id"])
+        str(payload["delivery_id"]),
+        verified_destination_group_actor_id=payload["community_actor_id"],
     )
 
     assert response.status_code == 200

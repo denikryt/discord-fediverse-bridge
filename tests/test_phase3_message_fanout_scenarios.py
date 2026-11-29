@@ -9,6 +9,9 @@ bot.get_thread_by_id, and thread.send.
 from __future__ import annotations
 from support.runtime import build_test_policy_service
 
+from datetime import datetime, timezone
+from support.db import add_accepted_subscription
+from support.gateway import build_gateway_mock
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -28,23 +31,13 @@ COMMUNITY_ACTOR_URL = f"https://{LEMMY_EXAMPLE_DOMAIN}/c/hackers"
 def _database(tmp_path: Path) -> Database:
     """Create one real SQLite repository for Phase 3 message fanout scenario tests."""
     database = Database(f"sqlite:///{tmp_path / 'phase3-fanout.db'}")
-    database.create_all()
+    database.migrate()
     return database
 
 
 def _accepted_subscription(database: Database, *, channel_id: int) -> None:
-    """Insert one accepted community subscription for the shared hackers community."""
-    database.remote_subscriptions.create_subscription(
-        discord_channel_id=channel_id,
-        discord_guild_id=1,
-        lemmy_community_actor_id=COMMUNITY_ACTOR_URL,
-        lemmy_community_name="hackers",
-        lemmy_community_id=42,
-        community_handle=f"!hackers@{LEMMY_EXAMPLE_DOMAIN}",
-        community_inbox_url=f"{COMMUNITY_ACTOR_URL}/inbox",
-        follow_activity_id=f"https://{BRIDGE_HOST_DOMAIN}/actors/services/bridge/activities/follow/{channel_id}",
-        status="accepted",
-    )
+    """Prepare a consistent accepted Group Follow and channel binding."""
+    add_accepted_subscription(database, channel_id=channel_id)
 
 
 def _registered_user(database: Database) -> None:
@@ -67,16 +60,8 @@ def _publish_gateway(
     activity_id: str | None = None,
     object_id: str | None = None,
 ) -> AsyncMock:
-    """Build a mocked FedifyGatewayClient that returns a valid PublishContentResult."""
-    gateway = AsyncMock()
-    gateway.publish_content.return_value = PublishContentResult(
-        activity_id=activity_id
-        or f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/activities/create/comments/1",
-        object_id=object_id
-        or f"https://{BRIDGE_HOST_DOMAIN}/actors/users/alice/objects/comments/1",
-        community_actor_url=COMMUNITY_ACTOR_URL,
-    )
-    return gateway
+    """Render canonical remote Creates at the external gateway boundary."""
+    return build_gateway_mock(activity_id=activity_id, object_id=object_id)
 
 
 def _publish_service(database: Database, gateway: AsyncMock) -> ContentPublishService:
@@ -116,6 +101,7 @@ def _fake_message(
     author = SimpleNamespace(id=author_id, display_name="Alice", name="alice")
     return SimpleNamespace(
         id=message_id,
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
         content="hello from inside the thread",
         author=author,
         channel=channel,
@@ -199,7 +185,8 @@ async def test_phase3_single_subscription_message_published_no_mirror(
     )
     mirror_deliveries = [d for d in deliveries if d.role == "mirror"]
 
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted is True
     # Message group must exist with the correct source message id.
     assert message_group is not None
     assert message_group.source_message_id == 400
@@ -210,7 +197,8 @@ async def test_phase3_single_subscription_message_published_no_mirror(
     assert deliveries[0].discord_channel_id == 100
     # No mirror rows — only one subscription, no siblings.
     assert len(mirror_deliveries) == 0
-    gateway.publish_content.assert_awaited_once()
+    gateway.render_community_create.assert_awaited_once()
+    gateway.publish_content.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -276,7 +264,8 @@ async def test_phase3_two_subscriptions_message_mirrored_to_sibling_thread(
     source_deliveries = [d for d in deliveries if d.role == "source"]
     mirror_deliveries = [d for d in deliveries if d.role == "mirror"]
 
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted is True
     assert message_group is not None
     # Source delivery for thread 200.
     assert len(source_deliveries) == 1
@@ -290,7 +279,8 @@ async def test_phase3_two_subscriptions_message_mirrored_to_sibling_thread(
     # send() must have been called exactly once (for thread 500 only).
     fake_mirror_thread.send.assert_awaited_once()
     # Gateway called exactly once for AP publish.
-    gateway.publish_content.assert_awaited_once()
+    gateway.render_community_create.assert_awaited_once()
+    gateway.publish_content.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -441,11 +431,13 @@ async def test_phase3_mirror_message_failure_does_not_block_source_publish(
     mirror_deliveries = [d for d in deliveries if d.role == "mirror"]
 
     # AP publish succeeded despite mirror failure.
-    assert result.status == "published"
+    assert result.status == "queued"
+    assert result.locally_accepted is True
     assert message_group is not None
     # Source delivery must exist — the mirror failure must not roll back the source.
     assert len(source_deliveries) == 1
     assert source_deliveries[0].discord_thread_id == 200
     # No mirror delivery — the sibling thread raised an error.
     assert len(mirror_deliveries) == 0
-    gateway.publish_content.assert_awaited_once()
+    gateway.render_community_create.assert_awaited_once()
+    gateway.publish_content.assert_not_awaited()

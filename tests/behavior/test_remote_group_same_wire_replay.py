@@ -46,7 +46,7 @@ def _root() -> ActivityPubEvent:
 def test_terminal_nodebb_announcement_reaches_handler_again_for_safe_fanout(tmp_path):
     """The wire receipt must not stop a valid replay before target CAS claims."""
     db = Database(f"sqlite:///{tmp_path / 'nodebb-resume.db'}")
-    db.create_all()
+    db.migrate()
     runtime = SimpleNamespace(database=db)
     try:
         assert _begin_event_attempt(runtime, _announce()) == (None, False)
@@ -67,7 +67,7 @@ def test_duplicate_completed_remote_content_keeps_duplicate_http_contract(tmp_pa
     from src.activitypub_handlers import HandlerResult
 
     db = Database(f"sqlite:///{tmp_path / 'http-repeat.db'}")
-    db.create_all()
+    db.migrate()
     runtime = SimpleNamespace(database=db,
                               settings=SimpleNamespace(fedify_shared_secret="private-test-token"))
     monkeypatch.setattr(api, "create_internal_fedify_router", lambda _runtime: APIRouter())
@@ -125,7 +125,7 @@ def test_actual_nodebb_http_replay_completes_only_failed_forum(tmp_path, monkeyp
     monkeypatch.setattr(api, "create_internal_fedify_router", lambda _runtime: APIRouter())
 
     db = Database(f"sqlite:///{tmp_path / 'full-nodebb-replay.db'}")
-    db.create_all()
+    db.migrate()
     for channel in (100, 101):
         db.remote_subscriptions.create_subscription(
             discord_channel_id=channel, lemmy_community_actor_id=GROUP,
@@ -198,7 +198,7 @@ def test_resume_exception_does_not_erase_original_applied_receipt(tmp_path, monk
     import src.http_api as api
 
     db = Database(f"sqlite:///{tmp_path / 'stable-receipt.db'}")
-    db.create_all()
+    db.migrate()
     db.event_receipts.create_event_receipt(
         delivery_id=WIRE, event_type="remote.group_announced", object_ap_id=OBJECT,
         status="processed", outcome=InboundActivityOutcome.APPLIED,

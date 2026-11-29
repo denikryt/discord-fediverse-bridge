@@ -63,7 +63,7 @@ class _Transport:
 def _setup(tmp_path: Path):
     """Produce one accepted channel and a bot-owned remote canonical Group row."""
     db = Database(f'sqlite:///{tmp_path / "community.sqlite"}')
-    db.create_all()
+    db.migrate()
     db.remote_subscriptions.create_subscription(discord_channel_id=10,
         lemmy_community_actor_id=GROUP, lemmy_community_name='Group',
         lemmy_community_id=None, status='accepted')

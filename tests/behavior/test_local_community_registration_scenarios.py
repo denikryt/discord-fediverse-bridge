@@ -15,6 +15,7 @@ from src.operations.create_community import (
     create_community_operation,
 )
 from support.db import build_database
+from support.schema_snapshots import create_schema_database
 
 
 def _settings(*, allowlist: str = "123") -> Settings:
@@ -273,99 +274,21 @@ def test_create_local_community_rejects_too_long_description(tmp_path: Path) -> 
 def test_existing_database_migration_adds_nullable_owner_column(tmp_path: Path) -> None:
     """Migration adds creator ownership to existing local-community tables."""
     db_path = tmp_path / "legacy-local-communities.db"
+    create_schema_database(db_path, 0)
     engine = create_engine(f"sqlite:///{db_path}", future=True)
     with engine.begin() as conn:
-        conn.execute(
-            text(
-                """
-                CREATE TABLE channel_community_subscriptions (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    discord_channel_id INTEGER NOT NULL,
-                    lemmy_community_actor_id VARCHAR(512) NOT NULL,
-                    lemmy_community_name VARCHAR(255),
-                    lemmy_community_id INTEGER,
-                    community_handle VARCHAR(255),
-                    community_inbox_url VARCHAR(512),
-                    follow_activity_id VARCHAR(512),
-                    initiated_by_discord_user_id VARCHAR(64),
-                    status VARCHAR(32) NOT NULL,
-                    created_at DATETIME NOT NULL,
-                    updated_at DATETIME NOT NULL
-                )
-                """
-            )
-        )
-        conn.execute(
-            text(
-                """
-                CREATE TABLE local_communities (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    discord_guild_id INTEGER NOT NULL,
-                    discord_forum_channel_id INTEGER NOT NULL,
-                    slug VARCHAR(255) NOT NULL,
-                    display_name VARCHAR(255) NOT NULL,
-                    summary VARCHAR NOT NULL,
-                    actor_url VARCHAR(512) NOT NULL,
-                    inbox_url VARCHAR(512) NOT NULL,
-                    outbox_url VARCHAR(512) NOT NULL,
-                    followers_url VARCHAR(512) NOT NULL,
-                    public_key_pem VARCHAR NOT NULL,
-                    private_key_pem VARCHAR NOT NULL,
-                    status VARCHAR(32) NOT NULL,
-                    created_at DATETIME NOT NULL,
-                    updated_at DATETIME NOT NULL
-                )
-                """
-            )
-        )
-
-        conn.execute(
-            text(
-                "CREATE TABLE local_community_threads (id INTEGER PRIMARY KEY AUTOINCREMENT)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE TABLE local_community_messages (id INTEGER PRIMARY KEY AUTOINCREMENT)"
-            )
-        )
-        conn.execute(
-            text(
-                """
-                INSERT INTO local_communities (
-                    discord_guild_id,
-                    discord_forum_channel_id,
-                    slug,
-                    display_name,
-                    summary,
-                    actor_url,
-                    inbox_url,
-                    outbox_url,
-                    followers_url,
-                    public_key_pem,
-                    private_key_pem,
-                    status,
-                    created_at,
-                    updated_at
-                ) VALUES (
-                    10,
-                    100,
-                    'cats',
-                    'Cats',
-                    'Cat photos.',
-                    'https://bridge.example/actors/communities/cats',
-                    'https://bridge.example/actors/communities/cats/inbox',
-                    'https://bridge.example/actors/communities/cats/outbox',
-                    'https://bridge.example/actors/communities/cats/followers',
-                    'public-key',
-                    'private-key',
-                    'active',
-                    '2026-01-01 00:00:00',
-                    '2026-01-01 00:00:00'
-                )
-                """
-            )
-        )
+        conn.execute(text("""
+            INSERT INTO local_communities (
+                discord_guild_id, discord_forum_channel_id, slug, display_name, summary,
+                actor_url, inbox_url, outbox_url, followers_url, public_key_pem,
+                private_key_pem, status, created_at, updated_at
+            ) VALUES (10, 100, 'cats', 'Cats', 'Cat photos.',
+                'https://bridge.example/actors/communities/cats',
+                'https://bridge.example/actors/communities/cats/inbox',
+                'https://bridge.example/actors/communities/cats/outbox',
+                'https://bridge.example/actors/communities/cats/followers',
+                'public-key', 'private-key', 'active', '2026-01-01', '2026-01-01')
+        """))
     engine.dispose()
 
     database = Database(f"sqlite:///{db_path}")
@@ -390,7 +313,7 @@ def test_owner_column_migration_is_idempotent(tmp_path: Path) -> None:
     """Running migration repeatedly must preserve data and avoid duplicate columns."""
     db_path = tmp_path / "idempotent-local-communities.db"
     database = Database(f"sqlite:///{db_path}")
-    database.create_all()
+    # Fresh SQLite sources enter through the versioned bootstrap path.
     database.migrate()
     database.migrate(Stage4IdentityMigrationConfig(public_origin="https://bridge.example", service_actor_identifier="bridge"))
 
@@ -406,73 +329,21 @@ def test_summary_nullable_migration_preserves_unique_constraints(
 ) -> None:
     """Rebuilt local_communities table must keep identity uniqueness constraints."""
     db_path = tmp_path / "summary-nullable-constraints.db"
+    create_schema_database(db_path, 0)
     engine = create_engine(f"sqlite:///{db_path}", future=True)
     with engine.begin() as conn:
-        conn.execute(
-            text(
-                "CREATE TABLE local_community_threads (id INTEGER PRIMARY KEY AUTOINCREMENT)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE TABLE local_community_messages (id INTEGER PRIMARY KEY AUTOINCREMENT)"
-            )
-        )
-        conn.execute(
-            text(
-                """
-                CREATE TABLE channel_community_subscriptions (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    discord_channel_id INTEGER NOT NULL,
-                    lemmy_community_actor_id VARCHAR(512) NOT NULL,
-                    status VARCHAR(32) NOT NULL,
-                    created_at DATETIME NOT NULL,
-                    updated_at DATETIME NOT NULL
-                )
-                """
-            )
-        )
-        conn.execute(
-            text(
-                """
-                CREATE TABLE local_communities (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    discord_guild_id INTEGER NOT NULL,
-                    discord_forum_channel_id INTEGER NOT NULL UNIQUE,
-                    slug VARCHAR(255) NOT NULL UNIQUE,
-                    display_name VARCHAR(255) NOT NULL,
-                    summary VARCHAR NOT NULL,
-                    actor_url VARCHAR(512) NOT NULL UNIQUE,
-                    inbox_url VARCHAR(512) NOT NULL,
-                    outbox_url VARCHAR(512) NOT NULL,
-                    followers_url VARCHAR(512) NOT NULL,
-                    public_key_pem VARCHAR NOT NULL,
-                    private_key_pem VARCHAR NOT NULL,
-                    status VARCHAR(32) NOT NULL,
-                    created_at DATETIME NOT NULL,
-                    updated_at DATETIME NOT NULL
-                )
-                """
-            )
-        )
-        conn.execute(
-            text(
-                """
-                INSERT INTO local_communities (
-                    discord_guild_id, discord_forum_channel_id, slug, display_name, summary,
-                    actor_url, inbox_url, outbox_url, followers_url, public_key_pem, private_key_pem,
-                    status, created_at, updated_at
-                ) VALUES (
-                    10, 100, 'cats', 'Cats', 'Cat photos.',
-                    'https://bridge.example/actors/communities/cats',
-                    'https://bridge.example/actors/communities/cats/inbox',
-                    'https://bridge.example/actors/communities/cats/outbox',
-                    'https://bridge.example/actors/communities/cats/followers',
-                    'public-key', 'private-key', 'active', '2026-01-01 00:00:00', '2026-01-01 00:00:00'
-                )
-                """
-            )
-        )
+        conn.execute(text("""
+            INSERT INTO local_communities (
+                discord_guild_id, discord_forum_channel_id, slug, display_name, summary,
+                actor_url, inbox_url, outbox_url, followers_url, public_key_pem,
+                private_key_pem, status, created_at, updated_at
+            ) VALUES (10, 100, 'cats', 'Cats', 'Cat photos.',
+                'https://bridge.example/actors/communities/cats',
+                'https://bridge.example/actors/communities/cats/inbox',
+                'https://bridge.example/actors/communities/cats/outbox',
+                'https://bridge.example/actors/communities/cats/followers',
+                'public-key', 'private-key', 'active', '2026-01-01', '2026-01-01')
+        """))
     engine.dispose()
 
     database = Database(f"sqlite:///{db_path}")

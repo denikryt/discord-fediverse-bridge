@@ -9,11 +9,11 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from support.schema_snapshots import SCHEMA_DIRECTORY
 from src.db import Database
 from src.db.migrations import Stage4IdentityMigrationConfig, read_database_state
 
 
-HISTORICAL = Path(__file__).parent / "fixtures" / "database"
 CONFIG = Stage4IdentityMigrationConfig("https://bridge.example", "bridge")
 
 
@@ -21,19 +21,19 @@ def _legacy(tmp_path: Path, source: str) -> tuple[Database, Path]:
     """Create exact historical source independently of the current ORM."""
     path = tmp_path / f"{source}.db"
     with sqlite3.connect(path) as connection:
-        connection.executescript((HISTORICAL / f"{source}_schema.sql").read_text())
+        connection.executescript((SCHEMA_DIRECTORY / "v0.sql").read_text())
     return Database(f"sqlite:///{path}"), path
 
 
-@pytest.mark.parametrize("source", ["known_main_v0", "released_v0"])
+@pytest.mark.parametrize("source", ["released_v0"])
 def test_supported_source_to_v1_preserves_rows_and_noop_restart(tmp_path: Path, source: str) -> None:
     """Valid v0 rows and identities survive exactly one writer transaction."""
     database, path = _legacy(tmp_path, source)
     try:
         database.migrate(CONFIG)
-        assert read_database_state(database.engine).profile == "ready_v1"
+        assert read_database_state(database.engine).profile == "ready_v2"
         with database.engine.connect() as connection:
-            assert connection.exec_driver_sql("PRAGMA user_version").scalar_one() == 1
+            assert connection.exec_driver_sql("PRAGMA user_version").scalar_one() == 2
             assert connection.exec_driver_sql("PRAGMA foreign_key_check").all() == []
         prior = path.read_bytes()
         database.migrate(CONFIG)
@@ -44,7 +44,7 @@ def test_supported_source_to_v1_preserves_rows_and_noop_restart(tmp_path: Path, 
 
 def test_legacy_group_collision_aborts_without_writing(tmp_path: Path) -> None:
     """Duplicate remote root ownership must not be merged heuristically."""
-    database, path = _legacy(tmp_path, "known_main_v0")
+    database, path = _legacy(tmp_path, "released_v0")
     try:
         with database.engine.begin() as connection:
             for rowid in (1, 2):
@@ -162,17 +162,17 @@ def test_populated_typed_main_retains_follow_and_original_message_tenant(tmp_pat
     Historical encoded `lemmy:` selection permits forged numeric provenance, so
     even a matching numeric ID is not independent evidence for `threadiverse`.
     """
-    database, path = _legacy(tmp_path, "known_main_v0")
+    database, path = _legacy(tmp_path, "released_v0")
     try:
         with database.engine.begin() as conn:
             conn.execute(text("""
                 INSERT INTO users(id,discord_user_id,activitypub_username,actor_url,
                     inbox_url,outbox_url,followers_url,public_key_pem,private_key_pem,
-                    profile_version,created_at,updated_at)
+                    created_at,updated_at)
                 VALUES(2,'discord-2','alice','https://bridge.example/actors/users/alice',
                     'https://bridge.example/actors/users/alice/inbox',
                     'https://bridge.example/actors/users/alice/outbox',
-                    'https://bridge.example/actors/users/alice/followers','p','s',0,'2026-01-01','2026-01-01')
+                    'https://bridge.example/actors/users/alice/followers','p','s','2026-01-01','2026-01-01')
             """))
             conn.execute(text("""
                 INSERT INTO bridge_actor_keys(id,actor_url,key_id,key_format,algorithm,
@@ -241,7 +241,7 @@ def test_populated_typed_main_retains_follow_and_original_message_tenant(tmp_pat
 
 def test_legacy_remote_reply_cross_group_parent_rejected_before_upgrade(tmp_path: Path) -> None:
     """An old parent ID cannot silently attach a reply to another remote Group."""
-    database, path = _legacy(tmp_path, "known_main_v0")
+    database, path = _legacy(tmp_path, "released_v0")
     try:
         with database.engine.begin() as conn:
             conn.execute(text("""

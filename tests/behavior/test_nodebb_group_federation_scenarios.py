@@ -45,7 +45,7 @@ def _event(filename: str) -> RemoteGroupAnnounceEvent:
 def _runtime(tmp_path: Path):
     """Create actual v1 database/follower and a fake outer Discord transport."""
     db = Database(f"sqlite:///{tmp_path / 'nodebb.db'}")
-    db.create_all()
+    db.migrate()
     db.remote_subscriptions.create_subscription(
         discord_channel_id=100, lemmy_community_actor_id=GROUP,
         lemmy_community_name="Discussion", lemmy_community_id=None,

@@ -18,6 +18,7 @@ from src.content_publish_service import ContentPublishService
 from src.local_communities.runtime import LocalCommunityRuntime
 from src.local_communities.service import LocalCommunityService
 from support.db import build_database
+from support.local_group_content import create_delivered_host_root, create_delivered_host_parent
 from support.discord import (
     build_bot,
     build_forum_channel_tuple_result,
@@ -385,7 +386,7 @@ async def test_mastodon_shaped_comment_relay_to_lemmy_gets_threadiverse_payload(
         remote_inbox_url="https://lemmy.example/u/admin/inbox",
         follow_activity_id="https://lemmy.example/follows/admin",
     )
-    database.local_community_content.create_local_community_thread(
+    root = create_delivered_host_root(database, owner="https://lemmy.example/u/admin",
         local_community_id=local_community.id,
         discord_thread_id=200,
         discord_starter_message_id=300,
@@ -394,6 +395,8 @@ async def test_mastodon_shaped_comment_relay_to_lemmy_gets_threadiverse_payload(
         direction="ap_to_discord",
         origin_kind="remote_follower",
     )
+    create_delivered_host_parent(database, root, "https://lemmy.example/comment/227", 298)
+    create_delivered_host_parent(database, root, "https://lemmy.example/comment/223", 299)
     discord_thread = build_send_thread(thread_id=200, sent_message_id=301)
     runtime.bot = build_bot(threads={200: discord_thread})
 
@@ -483,7 +486,7 @@ async def test_mastodon_shaped_top_level_comment_relay_uses_post_as_in_reply_to(
         remote_inbox_url="https://lemmy.example/u/admin/inbox",
         follow_activity_id="https://lemmy.example/follows/admin",
     )
-    database.local_community_content.create_local_community_thread(
+    create_delivered_host_root(database, owner="https://lemmy.example/u/admin",
         local_community_id=local_community.id,
         discord_thread_id=200,
         discord_starter_message_id=300,
@@ -547,7 +550,7 @@ async def test_lemmy_shaped_comment_relay_preserves_source_activity(
         remote_inbox_url="https://mastodon.example/ap/actors/users/alice/inbox",
         follow_activity_id="https://mastodon.example/follows/alice",
     )
-    database.local_community_content.create_local_community_thread(
+    root = create_delivered_host_root(database,
         local_community_id=local_community.id,
         discord_thread_id=200,
         discord_starter_message_id=300,
@@ -556,6 +559,8 @@ async def test_lemmy_shaped_comment_relay_preserves_source_activity(
         direction="ap_to_discord",
         origin_kind="remote_follower",
     )
+    create_delivered_host_parent(database, root, "https://lemmy.example/comment/227", 298)
+    create_delivered_host_parent(database, root, "https://lemmy.example/comment/223", 299)
     discord_thread = build_send_thread(thread_id=200, sent_message_id=302)
     runtime.bot = build_bot(threads={200: discord_thread})
 
@@ -599,7 +604,7 @@ async def test_duplicate_post_recovers_missing_relay_rows_without_discord_duplic
     database, runtime = _runtime(tmp_path)
     local_community = _local_community(database)
     _add_followers(database, local_community)
-    database.local_community_content.create_local_community_thread(
+    create_delivered_host_root(database,
         local_community_id=local_community.id,
         discord_thread_id=200,
         discord_starter_message_id=300,
@@ -658,7 +663,9 @@ def _post_update_event() -> ActivityPubEvent:
             "delivery_id": source["id"],
             "source_activity_json": source,
             "source_activity_id": source["id"],
-            "source_announce_id": "https://lemmy.example/activities/announce/update/1",
+            "source_announce_id": None,
+            "verified_sender_actor_id": "https://lemmy.example/u/bob",
+            "verified_destination_group_actor_id": "https://bridge.example/actors/communities/hackers",
             "occurred_at": "2026-05-19T10:10:00Z",
             "community_actor_id": "https://bridge.example/actors/communities/hackers",
             "actor_id": "https://lemmy.example/u/bob",

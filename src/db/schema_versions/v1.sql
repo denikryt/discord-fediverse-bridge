@@ -780,3 +780,5 @@ CREATE TRIGGER users_header_media_kind_update
           SELECT CASE WHEN (SELECT media_kind FROM profile_media_assets WHERE id = NEW.header_media_id) != 'header'
             THEN RAISE(ABORT, 'header_media_id must reference header media') END;
         END;
+
+PRAGMA user_version = 1;
