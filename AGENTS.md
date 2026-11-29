@@ -65,11 +65,13 @@
 - Do not make shit up or speculate. Write only what is supported by facts.
 - Do not write flowery prose, padding, or pages of useless text. Every statement must give the reader concrete, useful information.
 - Documentation serves a specific reader and purpose. It describes the current project, supported behavior, or a practical procedure in clear, concise, useful language.
+- Documentation describes the behavior users encounter when using or operating the project: actions, outcomes, requirements, and relevant limitations.
+- Describing behavior does not mean translating code into prose. Explain what happens from the reader's perspective.
+- Keep detailed internal design and code walkthroughs out of user documentation. Describe implementation details only when the document's reader needs them to use, operate, or interoperate with the project.
 - Documentation is not a changelog, development log, implementation diary, or record of every change. Do not add text merely to document that work was done.
 - For each change, check whether an existing document's purpose and current content require an update. Update only the relevant information; a change can require no documentation edits.
 - Read the purpose and relevant content of a document before editing it. Verify statements against the current code and established behavior, distinguish verified facts from uncertainty, and remove stale or unnecessary text when it is in scope.
 - Preserve a document's established format when it serves its purpose; improve it when the format obscures useful information.
-- Remove completed items from `dev/future_tasks.md`; do not replace them with completion notes.
 
 ### README.md
 
